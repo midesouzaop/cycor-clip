@@ -29,7 +29,8 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
         val uriText = inputData.getString(KEY_URI) ?: return Result.failure()
         val durationMs = inputData.getLong(KEY_DURATION_MS, 300_000L).coerceIn(60_000L, 600_000L)
         val startMs = inputData.getLong(KEY_START_MS, 0L).coerceAtLeast(0L)
-        val fileName = "ClipMind_${System.currentTimeMillis()}.mp4"
+        val optionNumber = inputData.getInt(KEY_OPTION_NUMBER, 1).coerceIn(1, 10)
+        val fileName = "ClipMind_Op${optionNumber.toString().padStart(2, '0')}_${System.currentTimeMillis()}.mp4"
         val extractor = MediaExtractor()
         var muxer: MediaMuxer? = null
         var outputUri: Uri? = null
@@ -133,9 +134,12 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
             }
 
             setProgress(androidx.work.workDataOf("stage" to "Gerando capa e finalizando", "percent" to 98))
-            val cover = try { createCover(Uri.parse(uriText), fileName.removeSuffix(".mp4") + "_capa.jpg") } catch (_: Throwable) { Pair(null, null) }
-            coverUri = cover.first
-            coverPath = cover.second
+            val sourceUri = Uri.parse(uriText)
+            val coverTimes = listOf(startMs + 1000L, startMs + durationMs / 2L, startMs + (durationMs * 0.85f).toLong())
+            coverTimes.forEachIndexed { index, time ->
+                val cover = try { createCover(sourceUri, fileName.removeSuffix(".mp4") + "_capa" + (index + 1) + ".jpg", time) } catch (_: Throwable) { Pair(null, null) }
+                if (index == 0) { coverUri = cover.first; coverPath = cover.second }
+            }
             showFinishedNotification(fileName)
             val result = androidx.work.Data.Builder()
                 .putString(KEY_OUTPUT, outputUri?.toString() ?: outputFile?.absolutePath)
@@ -159,12 +163,12 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
     }
 
 
-    private fun createCover(source: Uri, fileName: String): Pair<Uri?, String?> {
+    private fun createCover(source: Uri, fileName: String, frameTimeMs: Long): Pair<Uri?, String?> {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(applicationContext, source)
             val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            val frameTimeUs = (minOf(1_000L, duration / 3L) * 1000L).coerceAtLeast(0L)
+            val frameTimeUs = frameTimeMs.coerceIn(0L, duration.coerceAtLeast(1L) - 1L) * 1000L
             val bitmap = retriever.getFrameAtTime(frameTimeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 ?: throw IllegalStateException("Não foi possível gerar a capa deste vídeo.")
             try {
@@ -228,6 +232,7 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
         const val KEY_OUTPUT = "output_path"
         const val KEY_FILE_NAME = "output_file_name"
         const val KEY_COVER = "cover_path"
+        const val KEY_OPTION_NUMBER = "option_number"
         const val KEY_JOB_TAG = "job_tag"
     }
 }
