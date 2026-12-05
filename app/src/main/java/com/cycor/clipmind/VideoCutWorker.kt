@@ -136,8 +136,11 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
             setProgress(androidx.work.workDataOf("stage" to "Gerando capa e finalizando", "percent" to 98))
             val sourceUri = Uri.parse(uriText)
             val coverTimes = listOf(startMs + 1000L, startMs + durationMs / 2L, startMs + (durationMs * 0.85f).toLong())
+            val coverRefs = mutableListOf<String>()
             coverTimes.forEachIndexed { index, time ->
                 val cover = try { createCover(sourceUri, fileName.removeSuffix(".mp4") + "_capa" + (index + 1) + ".jpg", time) } catch (_: Throwable) { Pair(null, null) }
+                
+                coverRefs += (cover.first?.toString() ?: cover.second.orEmpty())
                 if (index == 0) { coverUri = cover.first; coverPath = cover.second }
             }
             showFinishedNotification(fileName)
@@ -145,6 +148,7 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
                 .putString(KEY_OUTPUT, outputUri?.toString() ?: outputFile?.absolutePath)
                 .putString(KEY_FILE_NAME, fileName)
                 .putString(KEY_COVER, coverUri?.toString() ?: coverPath)
+                .putStringArray("cover_paths", coverRefs.toTypedArray())
                 .build()
             Result.success(result)
         } catch (t: Throwable) {
