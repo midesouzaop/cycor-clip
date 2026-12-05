@@ -7,6 +7,9 @@ import android.media.MediaFormat
 import android.net.Uri
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.workDataOf
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
@@ -85,6 +88,17 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
 
             val transcript = result.toString().trim()
             if (transcript.isBlank()) throw IllegalStateException("O Whisper não identificou fala neste vídeo.")
+            val requestedDuration = inputData.getLong(KEY_DURATION_MS, 300_000L).coerceIn(60_000L, 600_000L)
+            val topic = inputData.getString(KEY_TOPIC).orEmpty().trim()
+            val chosenStartMs = chooseHighlightStart(subtitleCues, requestedDuration / 1000f, topic) * 1000L
+            setProgress(workDataOf("stage" to "Exportando o melhor trecho", "percent" to 100))
+            val cutRequest = OneTimeWorkRequestBuilder<VideoCutWorker>()
+                .setInputData(workDataOf(
+                    VideoCutWorker.KEY_URI to uriText,
+                    VideoCutWorker.KEY_START_MS to chosenStartMs,
+                    VideoCutWorker.KEY_DURATION_MS to requestedDuration
+                )).build()
+            WorkManager.getInstance(applicationContext).enqueue(cutRequest)
             val fileName = "transcricao-${System.currentTimeMillis()}.txt"
             val values = android.content.ContentValues().apply {
                 put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName)
@@ -121,6 +135,29 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
     }
 
     private data class SubtitleCue(val start: Float, val end: Float, val text: String)
+
+    private fun chooseHighlightStart(cues: List<SubtitleCue>, requestedSeconds: Float, topic: String): Float {
+        if (cues.isEmpty()) return 0f
+        val totalSeconds = cues.maxOf { it.end }.coerceAtLeast(1f)
+        val window = min(requestedSeconds, totalSeconds)
+        if (totalSeconds <= window) return 0f
+        val topicTerms = topic.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 3 }.toSet()
+        val candidates = (0..(totalSeconds / 30f).toInt()).map { it * 30f }.filter { it < totalSeconds }
+        var bestStart = 0f
+        var bestScore = Double.NEGATIVE_INFINITY
+        for (start in candidates) {
+            val selected = cues.filter { it.start < start + window && it.end > start }
+            if (selected.isEmpty()) continue
+            val words = Regex("[\\p{L}\\p{N}]{3,}").findAll(selected.joinToString(" ") { it.text }.lowercase()).map { it.value }.toList()
+            val uniqueRatio = if (words.isEmpty()) 0.0 else words.toSet().size.toDouble() / words.size
+            val density = words.size.toDouble() / window
+            val emphasis = selected.sumOf { cue -> cue.text.count { it == '?' || it == '!' }.toDouble() }
+            val topicHits = if (topicTerms.isEmpty()) 0 else words.count { it in topicTerms }
+            val score = density * 2.0 + uniqueRatio * 8.0 + emphasis * 0.35 + topicHits * (if (topicTerms.isEmpty()) 0.0 else 3.0)
+            if (score > bestScore) { bestScore = score; bestStart = start }
+        }
+        return bestStart
+    }
 
     private fun buildCues(tokens: Array<String>, timestamps: FloatArray, offsetSeconds: Float): List<SubtitleCue> {
         val cues = mutableListOf<SubtitleCue>()
@@ -283,5 +320,7 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
 
     companion object {
         const val KEY_URI = "video_uri"
+        const val KEY_DURATION_MS = "duration_ms"
+        const val KEY_TOPIC = "topic"
     }
 }
