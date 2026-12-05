@@ -97,10 +97,11 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
             val cutBuilder = OneTimeWorkRequestBuilder<VideoCutWorker>()
                 .setInputData(workDataOf(
                     VideoCutWorker.KEY_URI to uriText,
-                    VideoCutWorker.KEY_JOB_TAG to inputData.getString(KEY_JOB_TAG).orEmpty(),
                     VideoCutWorker.KEY_START_MS to chosenStartMs,
                     VideoCutWorker.KEY_DURATION_MS to requestedDuration
-                )).build()
+                ))
+            inputData.getString(KEY_JOB_TAG)?.takeIf { it.isNotBlank() }?.let { cutBuilder.addTag(it) }
+            val cutRequest = cutBuilder.build()
             WorkManager.getInstance(applicationContext).enqueue(cutRequest)
             val fileName = "transcricao-${System.currentTimeMillis()}.txt"
             val values = android.content.ContentValues().apply {
