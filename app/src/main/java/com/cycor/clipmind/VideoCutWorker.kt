@@ -123,7 +123,7 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
                 pendingPublished = true
             }
 
-            val cover = createCover(Uri.parse(uriText), fileName.removeSuffix(".mp4") + "_capa.jpg")
+            val cover = try { createCover(Uri.parse(uriText), fileName.removeSuffix(".mp4") + "_capa.jpg") } catch (_: Throwable) { Pair(null, null) }
             coverUri = cover.first
             coverPath = cover.second
             showFinishedNotification(fileName)
