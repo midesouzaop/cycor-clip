@@ -107,7 +107,7 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
                 ?: throw IllegalStateException("Não foi possível criar o arquivo SRT.")
             applicationContext.contentResolver.openOutputStream(srtUri)?.bufferedWriter(Charsets.UTF_8)?.use { writer ->
                 subtitleCues.forEachIndexed { index, cue ->
-                    writer.write("${index + 1}\\n${formatSrtTime(cue.start)} --> ${formatSrtTime(cue.end)}\\n${cue.text}\\n\\n")
+                    writer.write("${index + 1}\n${formatSrtTime(cue.start)} --> ${formatSrtTime(cue.end)}\n${cue.text}\n\n")
                 }
             } ?: throw IllegalStateException("Não foi possível salvar as legendas.")
             notifyDone()
