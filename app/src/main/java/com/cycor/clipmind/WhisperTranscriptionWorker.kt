@@ -52,9 +52,10 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
                 numThreads = 4,
                 provider = "cpu"
             )
-            recognizer = OfflineRecognizer(
+            val engine = OfflineRecognizer(
                 config = OfflineRecognizerConfig(modelConfig = modelConfig)
             )
+            recognizer = engine
 
             val result = StringBuilder()
             val chunkSize = 30 * 16000
@@ -64,11 +65,11 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
                 val start = index * chunkSize
                 val end = min(audio.size, start + chunkSize)
                 val samples = audio.copyOfRange(start, end)
-                val stream = recognizer.createStream()
+                val stream = engine.createStream()
                 try {
                     stream.acceptWaveform(samples, sampleRate = 16000)
-                    recognizer.decode(stream)
-                    val text = recognizer.getResult(stream).text.trim()
+                    engine.decode(stream)
+                    val text = engine.getResult(stream).text.trim()
                     if (text.isNotBlank()) result.append(text).append("\n\n")
                 } finally {
                     stream.release()
