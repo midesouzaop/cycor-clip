@@ -275,11 +275,15 @@ private fun ClipMindScreen(activity: ComponentActivity) {
                         status = "Prepare primeiro o modelo Whisper offline."
                     } else {
                         val durationMs = when (duration) { "1 minuto" -> 60_000L; "10 minutos" -> 600_000L; else -> 300_000L }
+                        val jobTag = "clipmind_generation_${java.util.UUID.randomUUID()}"
+                        generationTag = jobTag
                         val request = OneTimeWorkRequestBuilder<WhisperTranscriptionWorker>()
+                            .addTag(jobTag)
                             .setInputData(workDataOf(
                                 WhisperTranscriptionWorker.KEY_URI to selected.toString(),
                                 WhisperTranscriptionWorker.KEY_DURATION_MS to durationMs,
-                                WhisperTranscriptionWorker.KEY_TOPIC to topic
+                                WhisperTranscriptionWorker.KEY_TOPIC to topic,
+                                WhisperTranscriptionWorker.KEY_JOB_TAG to jobTag
                             ))
                             .setBackoffCriteria(androidx.work.BackoffPolicy.LINEAR, 20, TimeUnit.SECONDS).build()
                         WorkManager.getInstance(activity).enqueue(request)
