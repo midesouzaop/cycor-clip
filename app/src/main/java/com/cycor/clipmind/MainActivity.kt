@@ -127,19 +127,11 @@ private fun ClipMindScreen(activity: ComponentActivity) {
     val activeInfo = generationInfos.firstOrNull { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED }
     val generationStatus = when {
         generationInfos.any { it.state == WorkInfo.State.FAILED } -> "Falha: " + (generationInfos.firstOrNull { it.state == WorkInfo.State.FAILED }?.outputData?.getString("error") ?: "não foi possível processar o vídeo.")
-        generationInfos.isNotEmpty() && generationInfos.all { it.state == WorkInfo.State.SUCCEEDED } -> "Corte concluído! Procure o arquivo em Filmes/ClipMind."
+        generationInfos.isNotEmpty() && generationInfos.all { it.state == WorkInfo.State.SUCCEEDED } -> "10 opções concluídas! Vídeos em Filmes/ClipMind e capas em Imagens/ClipMind."
         activeInfo != null -> activeInfo.progress.getString("stage") ?: if (activeInfo.state == WorkInfo.State.ENQUEUED) "Na fila de processamento..." else "Processando vídeo..."
         else -> status
     }
     val generationPercent = activeInfo?.progress?.getInt("percent", 0) ?: 0
-    var whisperModelReady by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            val dir = java.io.File(activity.filesDir, "models/whisper-tiny")
-            whisperModelReady = listOf("tiny-encoder.int8.onnx", "tiny-decoder.int8.onnx", "tiny-tokens.txt").all { java.io.File(dir, it).exists() }
-            delay(1000)
-        }
-    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             try { activity.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
@@ -241,43 +233,19 @@ private fun ClipMindScreen(activity: ComponentActivity) {
                     }
                 }
 
-                OutlinedButton(onClick = {
-                    val request = OneTimeWorkRequestBuilder<WhisperModelWorker>().build()
-                    WorkManager.getInstance(activity).enqueueUniqueWork("clipmind_whisper_model", ExistingWorkPolicy.KEEP, request)
-                    status = "Preparando o modelo Whisper multilíngue. O download é feito uma única vez; a inferência será local."
-                }, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Rounded.AutoAwesome, null); Spacer(Modifier.width(8.dp)); Text(if (whisperModelReady) "MODELO DE VOZ INSTALADO" else "PREPARAR IA OFFLINE (MODELO DE VOZ)")
-                }
-                Text(if (whisperModelReady) "Modelo multilíngue disponível neste aparelho." else "Modelo Whisper multilíngue: download inicial aproximado de 104 MB.", color = Blue, fontSize = 11.sp)
-
-                OutlinedButton(onClick = {
-                    val selected = videoUri
-                    if (selected == null) {
-                        status = "Importe primeiro o arquivo original do vídeo."
-                    } else if (!whisperModelReady) {
-                        status = "Prepare primeiro o modelo de voz offline."
-                    } else {
-                        val request = OneTimeWorkRequestBuilder<WhisperTranscriptionWorker>()
-                            .setInputData(workDataOf(WhisperTranscriptionWorker.KEY_URI to selected.toString()))
-                            .build()
-                        WorkManager.getInstance(activity).enqueue(request)
-                        status = "Transcrição em português iniciada. O processamento acontece no aparelho."
-                    }
-                }, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Rounded.AutoAwesome, null); Spacer(Modifier.width(8.dp)); Text("TRANSCRIBIR ÁUDIO OFFLINE")
-                }
-
                 Button(onClick = {
                     val selected = videoUri
                     if (selected == null) {
                         status = if (youtubePreview != null) "Link identificado. Importe o arquivo original para iniciar a edição." else "Cole um link válido ou selecione um arquivo de vídeo."
-                    } else if (!whisperModelReady) {
-                        status = "Prepare primeiro o modelo Whisper offline."
                     } else {
                         val durationMs = when (duration) { "1 minuto" -> 60_000L; "10 minutos" -> 600_000L; else -> 300_000L }
                         val jobTag = "clipmind_generation_${java.util.UUID.randomUUID()}"
                         generationTag = jobTag
-                        val request = OneTimeWorkRequestBuilder<WhisperTranscriptionWorker>()
+                        val modelRequest = OneTimeWorkRequestBuilder<WhisperModelWorker>()
+                            .addTag(jobTag)
+                            .setBackoffCriteria(androidx.work.BackoffPolicy.LINEAR, 20, TimeUnit.SECONDS)
+                            .build()
+                        val analysisRequest = OneTimeWorkRequestBuilder<WhisperTranscriptionWorker>()
                             .addTag(jobTag)
                             .setInputData(workDataOf(
                                 WhisperTranscriptionWorker.KEY_URI to selected.toString(),
@@ -285,9 +253,10 @@ private fun ClipMindScreen(activity: ComponentActivity) {
                                 WhisperTranscriptionWorker.KEY_TOPIC to topic,
                                 WhisperTranscriptionWorker.KEY_JOB_TAG to jobTag
                             ))
-                            .setBackoffCriteria(androidx.work.BackoffPolicy.LINEAR, 20, TimeUnit.SECONDS).build()
-                        WorkManager.getInstance(activity).enqueue(request)
-                        status = "Analisando a fala e selecionando o melhor trecho. A exportação será automática."
+                            .setBackoffCriteria(androidx.work.BackoffPolicy.LINEAR, 20, TimeUnit.SECONDS)
+                            .build()
+                        WorkManager.getInstance(activity).beginWith(modelRequest).then(analysisRequest).enqueue()
+                        status = "Preparando a IA automaticamente e analisando o vídeo para criar 10 opções."
                     }
                 }, modifier = Modifier.fillMaxWidth().height(54.dp), shape = RoundedCornerShape(16.dp)) {
                     Icon(Icons.Rounded.AutoAwesome, null); Spacer(Modifier.width(9.dp)); Text("GERAR CORTES", fontWeight = FontWeight.Bold)
@@ -307,7 +276,7 @@ private fun ClipMindScreen(activity: ComponentActivity) {
                     Icon(Icons.Rounded.Image, tint = Pink, contentDescription = null)
                     Text("Identificação por link • importação e processamento local", color = Color(0xFFAFBAC5), fontSize = 12.sp)
                 }
-                Text("ClipMind 0.7 • seleção automática de trechos offline", color = Color(0xFF738292), fontSize = 10.sp)
+                Text("ClipMind • 10 opções automáticas e 3 capas por opção", color = Color(0xFF738292), fontSize = 10.sp)
             }
         }
     }
