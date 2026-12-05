@@ -11,8 +11,8 @@ android {
         applicationId = "com.cycor.clipmind"
         minSdk = 28
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.9.0"
+        versionCode = 11
+        versionName = "0.9.1"
         ndk { abiFilters += "arm64-v8a" }
     }
     compileOptions {
