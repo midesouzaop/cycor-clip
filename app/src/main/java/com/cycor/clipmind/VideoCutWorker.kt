@@ -43,18 +43,37 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
             setProgress(androidx.work.workDataOf("stage" to "Preparando exportação do corte", "percent" to 0))
             extractor.setDataSource(applicationContext, Uri.parse(uriText), null)
             val selectedTracks = mutableListOf<Int>()
+            var videoTrack = -1
+            var videoDurationUs = 0L
             var hasVideo = false
             for (i in 0 until extractor.trackCount) {
                 val format = extractor.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
                 if (mime.startsWith("video/") || mime.startsWith("audio/")) {
                     selectedTracks += i
-                    if (mime.startsWith("video/")) hasVideo = true
+                    if (mime.startsWith("video/")) {
+                        hasVideo = true
+                        if (videoTrack < 0) videoTrack = i
+                        if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                            videoDurationUs = maxOf(videoDurationUs, format.getLong(MediaFormat.KEY_DURATION))
+                        }
+                    }
                 }
             }
-            if (!hasVideo || selectedTracks.isEmpty()) {
+            if (!hasVideo || videoTrack < 0 || selectedTracks.isEmpty()) {
                 throw IllegalArgumentException("O arquivo não contém uma faixa de vídeo compatível.")
             }
+            if (videoDurationUs <= 0L) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(applicationContext, Uri.parse(uriText))
+                    videoDurationUs = (retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) * 1000L
+                } finally { retriever.release() }
+            }
+            if (videoDurationUs <= 0L) throw IllegalStateException("Não foi possível identificar a duração do vídeo.")
+            // O áudio pode ser mais longo que o vídeo; limite o trecho aos quadros existentes.
+            val safeDurationMs = minOf(durationMs, (videoDurationUs / 1000L).coerceAtLeast(1L))
+            val safeStartMs = startMs.coerceAtMost((videoDurationUs / 1000L - safeDurationMs).coerceAtLeast(0L))
 
             val outputDescriptor = if (Build.VERSION.SDK_INT >= 29) {
                 val values = ContentValues().apply {
@@ -92,8 +111,8 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
             }.coerceAtMost(8 * 1024 * 1024)
             val buffer = ByteBuffer.allocateDirect(maxBuffer)
             val info = android.media.MediaCodec.BufferInfo()
-            val requestedStartUs = startMs * 1000L
-            val endUs = requestedStartUs + durationMs * 1000L
+            val requestedStartUs = safeStartMs * 1000L
+            val endUs = minOf(videoDurationUs, requestedStartUs + safeDurationMs * 1000L)
             var samples = 0
             var firstVideoPtsUs: Long? = null
 
@@ -121,7 +140,7 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
             }
 
             if (isStopped) throw InterruptedException("Processamento cancelado.")
-            if (samples == 0) throw IllegalStateException("Não foi possível ler quadros do vídeo.")
+            if (samples == 0) throw IllegalStateException("O leitor não encontrou amostras no trecho solicitado. Tente outro arquivo MP4 ou converta o vídeo para H.264/AAC.")
             muxer.stop()
             muxer.release()
             muxer = null
@@ -135,7 +154,7 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
 
             setProgress(androidx.work.workDataOf("stage" to "Gerando capa e finalizando", "percent" to 98))
             val sourceUri = Uri.parse(uriText)
-            val coverTimes = listOf(startMs + 1000L, startMs + durationMs / 2L, startMs + (durationMs * 0.85f).toLong())
+            val coverTimes = listOf(safeStartMs + 1000L, safeStartMs + safeDurationMs / 2L, safeStartMs + (safeDurationMs * 0.85f).toLong())
             val coverRefs = mutableListOf<String>()
             coverTimes.forEachIndexed { index, time ->
                 val cover = try { createCover(sourceUri, fileName.removeSuffix(".mp4") + "_capa" + (index + 1) + ".jpg", time) } catch (_: Throwable) { Pair(null, null) }
