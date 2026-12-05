@@ -103,6 +103,9 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
             selectedTracks.forEach { index -> trackMap[index] = muxer.addTrack(extractor.getTrackFormat(index)) }
             muxer.start()
 
+            // MediaExtractor não entrega amostras até que as faixas sejam explicitamente selecionadas.
+            selectedTracks.forEach { extractor.selectTrack(it) }
+
             val maxBuffer = selectedTracks.maxOf { index ->
                 val format = extractor.getTrackFormat(index)
                 if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
