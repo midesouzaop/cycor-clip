@@ -7,7 +7,7 @@ Aplicativo Android independente, desenvolvido em Kotlin + Jetpack Compose.
 - Consulta dos metadados públicos via oEmbed e exibição da miniatura do vídeo.
 - Importação do arquivo original por seletor Android.
 - Escolha de duração: 1, 5 ou 10 minutos.
-- Exportação local do segmento inicial sem reencodificação, usando MediaExtractor + MediaMuxer.
+- Exportação local do segmento inicial sem reencodificação, usando MediaExtractor + MediaMuxer.\n- Em Android 10 ou superior, publica o MP4 em Filmes/ClipMind, visível na galeria e no gerenciador de arquivos.\n- Notificação de conclusão com o nome e a pasta do arquivo.
 - Processamento em segundo plano com WorkManager e notificação.
 - Sem cadastro, conta externa, chave de API ou assinatura.
 
