@@ -1,6 +1,7 @@
 package com.cycor.clipmind
 
 import android.net.Uri
+import android.content.Intent
 import android.os.Bundle
 import android.os.Build
 import android.Manifest
@@ -30,6 +31,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -45,6 +47,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -269,6 +272,58 @@ private fun ClipMindScreen(activity: ComponentActivity) {
                             if (generationPercent > 0) LinearProgressIndicator(progress = { generationPercent / 100f }, modifier = Modifier.fillMaxWidth(), color = Pink)
                             else LinearProgressIndicator(Modifier.fillMaxWidth(), color = Pink)
                             if (generationPercent > 0) Text("$generationPercent%", color = Blue, fontSize = 11.sp)
+                        }
+                    }
+                }
+                val completedCuts = generationInfos.filter { it.state == WorkInfo.State.SUCCEEDED && it.outputData.getString(VideoCutWorker.KEY_OUTPUT) != null }
+                    .sortedBy { it.outputData.getInt(VideoCutWorker.KEY_OPTION_NUMBER, 0) }
+                if (completedCuts.isNotEmpty()) {
+                    Text("SUAS OPÇÕES DE CORTE", color = Blue, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                    completedCuts.forEachIndexed { index, info ->
+                        val output = info.outputData.getString(VideoCutWorker.KEY_OUTPUT).orEmpty()
+                        val fileName = info.outputData.getString(VideoCutWorker.KEY_FILE_NAME) ?: "Corte ${index + 1}"
+                        val coverPaths = info.outputData.getStringArray("cover_paths")?.filter { it.isNotBlank() } ?: emptyList()
+                        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp)) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                                Text("OPÇÃO ${index + 1}", color = Pink, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text(fileName, fontSize = 12.sp, color = Color(0xFFAFBAC5))
+                                if (coverPaths.isNotEmpty()) {
+                                    Text("Escolha uma das três capas (toque para abrir):", fontSize = 11.sp, color = Blue)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        coverPaths.forEachIndexed { coverIndex, path ->
+                                            val bitmap = remember(path) {
+                                                try {
+                                                    if (path.startsWith("content://")) activity.contentResolver.openInputStream(Uri.parse(path))?.use { BitmapFactory.decodeStream(it) }
+                                                    else BitmapFactory.decodeFile(path)
+                                                } catch (_: Exception) { null }
+                                            }
+                                            bitmap?.let { image ->
+                                                Image(image.asImageBitmap(), contentDescription = "Capa ${coverIndex + 1}", modifier = Modifier.size(88.dp, 58.dp).clickable {
+                                                    try {
+                                                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                            setDataAndType(Uri.parse(path).let { if (path.startsWith("content://")) it else Uri.fromFile(java.io.File(path)) }, "image/jpeg")
+                                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                        }
+                                                        activity.startActivity(Intent.createChooser(intent, "Abrir capa"))
+                                                    } catch (_: Exception) {}
+                                                }, contentScale = ContentScale.Crop)
+                                            }
+                                        }
+                                    }
+                                }
+                                Button(onClick = {
+                                    try {
+                                        val videoUri = if (output.startsWith("content://")) Uri.parse(output) else Uri.fromFile(java.io.File(output))
+                                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(videoUri, "video/mp4")
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        activity.startActivity(Intent.createChooser(intent, "Abrir corte"))
+                                    } catch (_: Exception) { status = "O corte está salvo em Filmes/ClipMind." }
+                                }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("ABRIR CORTE SALVO")
+                                }
+                            }
                         }
                     }
                 }
