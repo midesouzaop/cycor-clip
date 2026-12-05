@@ -10,6 +10,7 @@ import android.graphics.BitmapFactory
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.ExistingWorkPolicy
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import java.net.HttpURLConnection
@@ -118,6 +119,7 @@ private fun ClipMindScreen(activity: ComponentActivity) {
     var topic by remember { mutableStateOf("") }
     var duration by remember { mutableStateOf("5 minutos") }
     var status by remember { mutableStateOf("Pronto para receber seu vídeo") }
+    val whisperModelReady = remember { java.io.File(activity.filesDir, "models/whisper-tiny/tiny-encoder.int8.onnx").exists() && java.io.File(activity.filesDir, "models/whisper-tiny/tiny-decoder.int8.onnx").exists() && java.io.File(activity.filesDir, "models/whisper-tiny/tiny-tokens.txt").exists() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             try { activity.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
@@ -219,6 +221,15 @@ private fun ClipMindScreen(activity: ComponentActivity) {
                     }
                 }
 
+                OutlinedButton(onClick = {
+                    val request = OneTimeWorkRequestBuilder<WhisperModelWorker>().build()
+                    WorkManager.getInstance(activity).enqueueUniqueWork("clipmind_whisper_model", ExistingWorkPolicy.KEEP, request)
+                    status = "Preparando o modelo Whisper multilíngue. O download é feito uma única vez; a inferência será local."
+                }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Rounded.AutoAwesome, null); Spacer(Modifier.width(8.dp)); Text(if (whisperModelReady) "MODELO DE VOZ INSTALADO" else "PREPARAR IA OFFLINE (MODELO DE VOZ)")
+                }
+                Text(if (whisperModelReady) "Modelo multilíngue disponível neste aparelho." else "Modelo Whisper multilíngue: download inicial aproximado de 104 MB.", color = Blue, fontSize = 11.sp)
+
                 Button(onClick = {
                     val selected = videoUri
                     if (selected == null) {
@@ -244,7 +255,7 @@ private fun ClipMindScreen(activity: ComponentActivity) {
                     Icon(Icons.Rounded.Image, tint = Pink, contentDescription = null)
                     Text("Identificação por link • importação e processamento local", color = Color(0xFFAFBAC5), fontSize = 12.sp)
                 }
-                Text("ClipMind 0.2 • motor local experimental", color = Color(0xFF738292), fontSize = 10.sp)
+                Text("ClipMind 0.5 • preparação do mecanismo de transcrição local", color = Color(0xFF738292), fontSize = 10.sp)
             }
         }
     }
