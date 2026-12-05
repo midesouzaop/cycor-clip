@@ -97,8 +97,21 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
             applicationContext.contentResolver.openOutputStream(outputUri)?.bufferedWriter(Charsets.UTF_8)?.use {
                 it.write(transcript)
             } ?: throw IllegalStateException("Não foi possível salvar a transcrição.")
+            val srtName = fileName.removeSuffix(".txt") + ".srt"
+            val srtValues = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, srtName)
+                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/x-subrip")
+                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Documents/ClipMind")
+            }
+            val srtUri = applicationContext.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, srtValues)
+                ?: throw IllegalStateException("Não foi possível criar o arquivo SRT.")
+            applicationContext.contentResolver.openOutputStream(srtUri)?.bufferedWriter(Charsets.UTF_8)?.use { writer ->
+                subtitleCues.forEachIndexed { index, cue ->
+                    writer.write("${index + 1}\\n${formatSrtTime(cue.start)} --> ${formatSrtTime(cue.end)}\\n${cue.text}\\n\\n")
+                }
+            } ?: throw IllegalStateException("Não foi possível salvar as legendas.")
             notifyDone()
-            Result.success(androidx.work.workDataOf("transcript_uri" to outputUri.toString()))
+            Result.success(androidx.work.workDataOf("transcript_uri" to outputUri.toString(), "srt_uri" to srtUri.toString()))
         } catch (t: Throwable) {
             if (t is InterruptedException) Result.failure()
             else Result.failure(androidx.work.workDataOf("error" to (t.message ?: "Falha na transcrição local.")))
