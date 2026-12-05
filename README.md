@@ -2,24 +2,29 @@
 
 Aplicativo Android independente, desenvolvido em Kotlin + Jetpack Compose.
 
-## Funcionalidades desta primeira versão
-- Seleção de vídeo armazenado no aparelho.
+## Funcionalidades implementadas
+- Reconhecimento automático de links do YouTube (watch, youtu.be, shorts, embed e live).
+- Consulta dos metadados públicos via oEmbed e exibição da miniatura do vídeo.
+- Importação do arquivo original por seletor Android.
 - Escolha de duração: 1, 5 ou 10 minutos.
 - Exportação local do segmento inicial sem reencodificação, usando MediaExtractor + MediaMuxer.
 - Processamento em segundo plano com WorkManager e notificação.
 - Sem cadastro, conta externa, chave de API ou assinatura.
+
+## Limitação importante da entrada por link
+O link identifica o vídeo e permite mostrar sua prévia, mas não fornece o fluxo de mídia para edição independente. A aplicação não contorna controles do YouTube nem baixa conteúdo por extratores não oficiais. Para processar o vídeo, importe o arquivo original ou outro arquivo que você tenha autorização para utilizar.
 
 ## Ainda não implementado
 - IA para identificar assuntos e selecionar os melhores trechos.
 - Transcrição e legendas sincronizadas.
 - Reenquadramento vertical com rastreamento de rosto.
 - Geração de capas.
-- Importação de vídeos por URL do YouTube.
+- Importação automática de arquivos de fontes que autorizem download direto.
 
-Este MVP é um primeiro motor de corte, não a versão inteligente completa.
+Este MVP ainda não é a versão inteligente completa.
 
 ## Compilação
-O GitHub Actions deverá compilar o APK debug em push para main ou manualmente.
+O GitHub Actions compila o APK debug em push para main ou manualmente.
 
 ## Saída
 O vídeo exportado é salvo em Movies/ClipMind no diretório externo privado do aplicativo.
