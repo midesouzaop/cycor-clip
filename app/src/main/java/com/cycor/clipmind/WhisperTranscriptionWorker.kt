@@ -36,9 +36,18 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
         }
 
         var recognizer: OfflineRecognizer? = null
+        var normalizedFile: File? = null
+        var keepNormalizedFile = false
         return try {
-            setProgress(androidx.work.workDataOf("stage" to "Lendo áudio do vídeo"))
-            val audio = decodeAudio(Uri.parse(uriText))
+            val staleLimit = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+            applicationContext.cacheDir.listFiles()
+                ?.filter { it.name.startsWith("clipmind_normalized_") && it.lastModified() < staleLimit }
+                ?.forEach { it.delete() }
+            setProgress(androidx.work.workDataOf("stage" to "Convertendo vídeo para MP4/H.264/AAC", "percent" to 1))
+            normalizedFile = VideoNormalizer.normalize(applicationContext, Uri.parse(uriText))
+            val normalizedUri = Uri.fromFile(normalizedFile!!)
+            setProgress(androidx.work.workDataOf("stage" to "Lendo áudio do vídeo", "percent" to 3))
+            val audio = decodeAudio(normalizedUri)
             if (audio.isEmpty()) throw IllegalStateException("Não foi possível extrair áudio deste vídeo.")
 
             setProgress(androidx.work.workDataOf("stage" to "Carregando Whisper"))
@@ -96,7 +105,7 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
             val requests = starts.mapIndexed { index, startSeconds ->
                 val builder = OneTimeWorkRequestBuilder<VideoCutWorker>()
                     .setInputData(workDataOf(
-                        VideoCutWorker.KEY_URI to uriText,
+                        VideoCutWorker.KEY_URI to normalizedUri.toString(),
                         VideoCutWorker.KEY_START_MS to (startSeconds * 1000L),
                         VideoCutWorker.KEY_DURATION_MS to requestedDuration,
                         VideoCutWorker.KEY_OPTION_NUMBER to (index + 1)
@@ -105,6 +114,7 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
                 builder.build()
             }
             WorkManager.getInstance(applicationContext).enqueue(requests)
+            keepNormalizedFile = true
             val fileName = "transcricao-${System.currentTimeMillis()}.txt"
             val values = android.content.ContentValues().apply {
                 put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName)
@@ -137,6 +147,7 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
             else Result.failure(androidx.work.workDataOf("error" to (t.message ?: "Falha na transcrição local.")))
         } finally {
             try { recognizer?.release() } catch (_: Exception) {}
+            if (!keepNormalizedFile) normalizedFile?.delete()
         }
     }
 
@@ -203,7 +214,7 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
-            extractor.setDataSource(applicationContext, uri, null)
+            if (uri.scheme == "file") extractor.setDataSource(uri.path!!) else extractor.setDataSource(applicationContext, uri, null)
             var track = -1
             var sourceRate = 0
             var channels = 1
@@ -312,7 +323,7 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
         manager.notify(503, androidx.core.app.NotificationCompat.Builder(applicationContext, channel)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle("ClipMind: transcrição concluída")
-            .setContentText("Arquivo salvo em Documentos/ClipMind.")
+            .setContentText("Arquivo salvo em Download/ClipMind.")
             .setAutoCancel(true).build())
     }
 
