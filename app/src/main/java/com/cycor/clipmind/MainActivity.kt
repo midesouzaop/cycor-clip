@@ -238,6 +238,23 @@ private fun ClipMindScreen(activity: ComponentActivity) {
                 }
                 Text(if (whisperModelReady) "Modelo multilíngue disponível neste aparelho." else "Modelo Whisper multilíngue: download inicial aproximado de 104 MB.", color = Blue, fontSize = 11.sp)
 
+                OutlinedButton(onClick = {
+                    val selected = videoUri
+                    if (selected == null) {
+                        status = "Importe primeiro o arquivo original do vídeo."
+                    } else if (!whisperModelReady) {
+                        status = "Prepare primeiro o modelo de voz offline."
+                    } else {
+                        val request = OneTimeWorkRequestBuilder<WhisperTranscriptionWorker>()
+                            .setInputData(workDataOf(WhisperTranscriptionWorker.KEY_URI to selected.toString()))
+                            .build()
+                        WorkManager.getInstance(activity).enqueue(request)
+                        status = "Transcrição em português iniciada. O processamento acontece no aparelho."
+                    }
+                }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Rounded.AutoAwesome, null); Spacer(Modifier.width(8.dp)); Text("TRANSCRIBIR ÁUDIO OFFLINE")
+                }
+
                 Button(onClick = {
                     val selected = videoUri
                     if (selected == null) {
