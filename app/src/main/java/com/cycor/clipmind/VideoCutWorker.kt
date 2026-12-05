@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.content.ContentValues
 import android.content.Context
 import android.media.MediaExtractor
+import android.media.MediaMetadataRetriever
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
@@ -33,6 +34,8 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
         var outputUri: Uri? = null
         var outputFile: File? = null
         var pendingPublished = false
+        var coverUri: Uri? = null
+        var coverPath: String? = null
 
         return try {
             extractor.setDataSource(applicationContext, Uri.parse(uriText), null)
@@ -120,10 +123,14 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
                 pendingPublished = true
             }
 
+            val cover = createCover(Uri.parse(uriText), fileName.removeSuffix(".mp4") + "_capa.jpg")
+            coverUri = cover.first
+            coverPath = cover.second
             showFinishedNotification(fileName)
             val result = androidx.work.Data.Builder()
                 .putString(KEY_OUTPUT, outputUri?.toString() ?: outputFile?.absolutePath)
                 .putString(KEY_FILE_NAME, fileName)
+                .putString(KEY_COVER, coverUri?.toString() ?: coverPath)
                 .build()
             Result.success(result)
         } catch (t: Throwable) {
@@ -131,12 +138,61 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
                 try { applicationContext.contentResolver.delete(outputUri!!, null, null) } catch (_: Throwable) {}
             }
             outputFile?.delete()
+            if (coverUri != null) try { applicationContext.contentResolver.delete(coverUri!!, null, null) } catch (_: Throwable) {}
+            if (coverPath != null) try { File(coverPath!!).delete() } catch (_: Throwable) {}
             if (t is InterruptedException) Result.failure()
             else Result.failure(androidx.work.Data.Builder().putString("error", t.message ?: "Falha ao processar vídeo").build())
         } finally {
             try { muxer?.release() } catch (_: Throwable) {}
             extractor.release()
         }
+    }
+
+
+    private fun createCover(source: Uri, fileName: String): Pair<Uri?, String?> {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(applicationContext, source)
+            val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val frameTimeUs = (minOf(1_000L, duration / 3L) * 1000L).coerceAtLeast(0L)
+            val bitmap = retriever.getFrameAtTime(frameTimeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: throw IllegalStateException("Não foi possível gerar a capa deste vídeo.")
+            try {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                        put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/ClipMind")
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                    val uri = applicationContext.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                        ?: throw IllegalStateException("Não foi possível criar a imagem de capa.")
+                    try {
+                        applicationContext.contentResolver.openOutputStream(uri)?.use { stream ->
+                            if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, stream)) {
+                                throw IllegalStateException("Falha ao gravar a imagem de capa.")
+                            }
+                        } ?: throw IllegalStateException("Não foi possível gravar a imagem de capa.")
+                        val publish = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                        applicationContext.contentResolver.update(uri, publish, null, null)
+                        Pair(uri, null)
+                    } catch (t: Throwable) {
+                        applicationContext.contentResolver.delete(uri, null, null)
+                        throw t
+                    }
+                } else {
+                    val dir = File(applicationContext.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "ClipMind")
+                    if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("Não foi possível criar a pasta de capas.")
+                    val file = File(dir, fileName)
+                    file.outputStream().use { stream ->
+                        if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, stream)) {
+                            throw IllegalStateException("Falha ao gravar a imagem de capa.")
+                        }
+                    }
+                    Pair(null, file.absolutePath)
+                }
+            } finally { bitmap.recycle() }
+        } finally { retriever.release() }
     }
 
     private fun showFinishedNotification(fileName: String) {
@@ -160,5 +216,6 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
         const val KEY_DURATION_MS = "duration_ms"
         const val KEY_OUTPUT = "output_path"
         const val KEY_FILE_NAME = "output_file_name"
+        const val KEY_COVER = "cover_path"
     }
 }
