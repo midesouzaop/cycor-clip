@@ -43,11 +43,14 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
             applicationContext.cacheDir.listFiles()
                 ?.filter { it.name.startsWith("clipmind_normalized_") && it.lastModified() < staleLimit }
                 ?.forEach { it.delete() }
-            setProgress(androidx.work.workDataOf("stage" to "Convertendo vídeo para MP4/H.264/AAC", "percent" to 1))
-            normalizedFile = VideoNormalizer.normalize(applicationContext, Uri.parse(uriText))
-            val normalizedUri = Uri.fromFile(normalizedFile!!)
+            val sourceUri = Uri.parse(uriText)
+            if (VideoNormalizer.requiresNormalization(applicationContext, sourceUri)) {
+                setProgress(androidx.work.workDataOf("stage" to "Preparando formato de vídeo", "percent" to 2))
+                normalizedFile = VideoNormalizer.normalize(applicationContext, sourceUri)
+            }
+            val processingUri = normalizedFile?.let { Uri.fromFile(it) } ?: sourceUri
             setProgress(androidx.work.workDataOf("stage" to "Lendo áudio do vídeo", "percent" to 3))
-            val audio = decodeAudio(normalizedUri)
+            val audio = decodeAudio(processingUri)
             if (audio.isEmpty()) throw IllegalStateException("Não foi possível extrair áudio deste vídeo.")
 
             setProgress(androidx.work.workDataOf("stage" to "Carregando Whisper"))
@@ -105,7 +108,7 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
             val requests = starts.mapIndexed { index, startSeconds ->
                 val builder = OneTimeWorkRequestBuilder<VideoCutWorker>()
                     .setInputData(workDataOf(
-                        VideoCutWorker.KEY_URI to normalizedUri.toString(),
+                        VideoCutWorker.KEY_URI to processingUri.toString(),
                         VideoCutWorker.KEY_START_MS to (startSeconds * 1000L),
                         VideoCutWorker.KEY_DURATION_MS to requestedDuration,
                         VideoCutWorker.KEY_OPTION_NUMBER to (index + 1)
@@ -114,7 +117,7 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
                 builder.build()
             }
             WorkManager.getInstance(applicationContext).enqueue(requests)
-            keepNormalizedFile = true
+            keepNormalizedFile = normalizedFile != null
             val fileName = "transcricao-${System.currentTimeMillis()}.txt"
             val values = android.content.ContentValues().apply {
                 put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName)
