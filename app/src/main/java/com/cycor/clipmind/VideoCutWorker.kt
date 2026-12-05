@@ -28,6 +28,7 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
     override suspend fun doWork(): Result {
         val uriText = inputData.getString(KEY_URI) ?: return Result.failure()
         val durationMs = inputData.getLong(KEY_DURATION_MS, 300_000L).coerceIn(60_000L, 600_000L)
+        val startMs = inputData.getLong(KEY_START_MS, 0L).coerceAtLeast(0L)
         val fileName = "ClipMind_${System.currentTimeMillis()}.mp4"
         val extractor = MediaExtractor()
         var muxer: MediaMuxer? = null
@@ -89,10 +90,12 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
             }.coerceAtMost(8 * 1024 * 1024)
             val buffer = ByteBuffer.allocateDirect(maxBuffer)
             val info = android.media.MediaCodec.BufferInfo()
-            val endUs = durationMs * 1000L
+            val requestedStartUs = startMs * 1000L
+            val endUs = requestedStartUs + durationMs * 1000L
             var samples = 0
+            var firstVideoPtsUs: Long? = null
 
-            extractor.seekTo(0L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            extractor.seekTo(requestedStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             while (!isStopped) {
                 buffer.clear()
                 val inputTrack = extractor.sampleTrackIndex
@@ -103,7 +106,10 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
                 if (size < 0) break
                 val outTrack = trackMap[inputTrack]
                 if (outTrack != null) {
-                    info.set(0, size, sampleTime, extractor.sampleFlags)
+                    val trackMime = extractor.getTrackFormat(inputTrack).getString(MediaFormat.KEY_MIME).orEmpty()
+                    if (trackMime.startsWith("video/") && firstVideoPtsUs == null) firstVideoPtsUs = sampleTime
+                    val adjustedPts = (sampleTime - (firstVideoPtsUs ?: requestedStartUs)).coerceAtLeast(0L)
+                    info.set(0, size, adjustedPts, extractor.sampleFlags)
                     muxer.writeSampleData(outTrack, buffer, info)
                     samples++
                 }
@@ -214,6 +220,7 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
     companion object {
         const val KEY_URI = "video_uri"
         const val KEY_DURATION_MS = "duration_ms"
+        const val KEY_START_MS = "start_ms"
         const val KEY_OUTPUT = "output_path"
         const val KEY_FILE_NAME = "output_file_name"
         const val KEY_COVER = "cover_path"
