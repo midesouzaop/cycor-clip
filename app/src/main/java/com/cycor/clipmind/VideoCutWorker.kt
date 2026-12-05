@@ -39,7 +39,7 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
         var coverPath: String? = null
 
         return try {
-            extractor.setDataSource(applicationContext, Uri.parse(uriText), null)
+            setProgress(androidx.work.workDataOf("stage" to "Preparando exportação do corte", "percent" to 0))\n            extractor.setDataSource(applicationContext, Uri.parse(uriText), null)
             val selectedTracks = mutableListOf<Int>()
             var hasVideo = false
             for (i in 0 until extractor.trackCount) {
@@ -95,8 +95,8 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
             var samples = 0
             var firstVideoPtsUs: Long? = null
 
-            extractor.seekTo(requestedStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-            while (!isStopped) {
+            extractor.seekTo(requestedStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)\n            setProgress(androidx.work.workDataOf("stage" to "Exportando arquivo de vídeo", "percent" to 5))
+            var lastProgress = 5\n            while (!isStopped) {
                 buffer.clear()
                 val inputTrack = extractor.sampleTrackIndex
                 if (inputTrack < 0) break
@@ -129,7 +129,7 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
                 pendingPublished = true
             }
 
-            val cover = try { createCover(Uri.parse(uriText), fileName.removeSuffix(".mp4") + "_capa.jpg") } catch (_: Throwable) { Pair(null, null) }
+            setProgress(androidx.work.workDataOf("stage" to "Gerando capa e finalizando", "percent" to 98))\n            val cover = try { createCover(Uri.parse(uriText), fileName.removeSuffix(".mp4") + "_capa.jpg") } catch (_: Throwable) { Pair(null, null) }
             coverUri = cover.first
             coverPath = cover.second
             showFinishedNotification(fileName)
@@ -223,6 +223,6 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
         const val KEY_START_MS = "start_ms"
         const val KEY_OUTPUT = "output_path"
         const val KEY_FILE_NAME = "output_file_name"
-        const val KEY_COVER = "cover_path"
+        const val KEY_COVER = "cover_path"\n        const val KEY_JOB_TAG = "job_tag"
     }
 }
