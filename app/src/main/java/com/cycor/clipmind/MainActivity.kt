@@ -9,6 +9,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.work.WorkInfo
+import androidx.compose.runtime.livedata.observeAsState
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.ExistingWorkPolicy
 import androidx.work.WorkManager
@@ -120,6 +122,16 @@ private fun ClipMindScreen(activity: ComponentActivity) {
     var topic by remember { mutableStateOf("") }
     var duration by remember { mutableStateOf("5 minutos") }
     var status by remember { mutableStateOf("Pronto para receber seu vídeo") }
+    var generationTag by remember { mutableStateOf("clipmind_generation_idle") }
+    val generationInfos by WorkManager.getInstance(activity).getWorkInfosByTagLiveData(generationTag).observeAsState(emptyList())
+    val activeInfo = generationInfos.firstOrNull { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED }
+    val generationStatus = when {
+        generationInfos.any { it.state == WorkInfo.State.FAILED } -> "Falha: " + (generationInfos.firstOrNull { it.state == WorkInfo.State.FAILED }?.outputData?.getString("error") ?: "não foi possível processar o vídeo.")
+        generationInfos.isNotEmpty() && generationInfos.all { it.state == WorkInfo.State.SUCCEEDED } -> "Corte concluído! Procure o arquivo em Filmes/ClipMind."
+        activeInfo != null -> activeInfo.progress.getString("stage") ?: if (activeInfo.state == WorkInfo.State.ENQUEUED) "Na fila de processamento..." else "Processando vídeo..."
+        else -> status
+    }
+    val generationPercent = activeInfo?.progress?.getInt("percent", 0) ?: 0
     var whisperModelReady by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -279,7 +291,7 @@ private fun ClipMindScreen(activity: ComponentActivity) {
                 Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF202C38)), shape = RoundedCornerShape(16.dp)) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text("STATUS", color = Blue, fontSize = 10.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.Bold)
-                        Text(status, fontSize = 13.sp)
+                        Text(generationStatus, fontSize = 13.sp)\n                        if (activeInfo != null) {\n                            if (generationPercent > 0) LinearProgressIndicator(progress = { generationPercent / 100f }, modifier = Modifier.fillMaxWidth(), color = Pink)\n                            else LinearProgressIndicator(Modifier.fillMaxWidth(), color = Pink)\n                            if (generationPercent > 0) Text("$generationPercent%", color = Blue, fontSize = 11.sp)\n                        }
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
