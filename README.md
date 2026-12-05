@@ -1,4 +1,4 @@
-# ClipMind — Android MVP 0.6.0
+# ClipMind — Android MVP 0.7.0
 
 Aplicativo Android independente, desenvolvido em Kotlin + Jetpack Compose.
 
@@ -26,10 +26,15 @@ O link identifica o vídeo e permite mostrar sua prévia, mas não fornece o flu
 - Geração de capas.
 - Importação automática de arquivos de fontes que autorizem download direto.
 
-A transcrição local foi adicionada ao MVP 0.6.0, mas ainda depende de validação em aparelho real. Seleção inteligente de melhores trechos e legendas temporizadas continuam em desenvolvimento. Não considerar o aplicativo finalizado.
+A transcrição local foi adicionada ao MVP 0.7.0, mas ainda depende de validação em aparelho real. Seleção inteligente de melhores trechos e legendas temporizadas continuam em desenvolvimento. Não considerar o aplicativo finalizado.
 
 ## Compilação
 O GitHub Actions compila o APK debug em push para main ou manualmente.
 
 ## Saída
 O vídeo exportado é salvo em Movies/ClipMind no diretório externo privado do aplicativo.
+
+
+## Automatic highlight selection (0.7.0)
+
+The **GERAR CORTES** action now runs local Whisper transcription, scores 30-second candidate windows using speech density, vocabulary diversity, emphasis and optional topic matches, then queues an MP4 export for the selected interval. The separate transcription action still saves a TXT transcript and SRT subtitles. This is a lightweight transcript-based ranking heuristic, not a generative semantic model; output quality must be validated with real videos and devices. YouTube links identify public metadata only: import a video file you own or are authorized to edit.
