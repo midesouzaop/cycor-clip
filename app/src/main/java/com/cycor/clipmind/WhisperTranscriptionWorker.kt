@@ -109,7 +109,7 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
             val values = android.content.ContentValues().apply {
                 put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName)
                 put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain")
-                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Documents/ClipMind")
+                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/ClipMind")
             }
             val outputUri = applicationContext.contentResolver.insert(
                 android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
@@ -121,7 +121,7 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
             val srtValues = android.content.ContentValues().apply {
                 put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, srtName)
                 put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/x-subrip")
-                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Documents/ClipMind")
+                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/ClipMind")
             }
             val srtUri = applicationContext.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, srtValues)
                 ?: throw IllegalStateException("Não foi possível criar o arquivo SRT.")
