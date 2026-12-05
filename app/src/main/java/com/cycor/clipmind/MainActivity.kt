@@ -291,7 +291,12 @@ private fun ClipMindScreen(activity: ComponentActivity) {
                 Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF202C38)), shape = RoundedCornerShape(16.dp)) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text("STATUS", color = Blue, fontSize = 10.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.Bold)
-                        Text(generationStatus, fontSize = 13.sp)\n                        if (activeInfo != null) {\n                            if (generationPercent > 0) LinearProgressIndicator(progress = { generationPercent / 100f }, modifier = Modifier.fillMaxWidth(), color = Pink)\n                            else LinearProgressIndicator(Modifier.fillMaxWidth(), color = Pink)\n                            if (generationPercent > 0) Text("$generationPercent%", color = Blue, fontSize = 11.sp)\n                        }
+                        Text(generationStatus, fontSize = 13.sp)
+                        if (activeInfo != null) {
+                            if (generationPercent > 0) LinearProgressIndicator(progress = { generationPercent / 100f }, modifier = Modifier.fillMaxWidth(), color = Pink)
+                            else LinearProgressIndicator(Modifier.fillMaxWidth(), color = Pink)
+                            if (generationPercent > 0) Text("$generationPercent%", color = Blue, fontSize = 11.sp)
+                        }
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
