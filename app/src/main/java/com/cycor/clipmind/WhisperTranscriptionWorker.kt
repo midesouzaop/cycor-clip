@@ -94,7 +94,7 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
             setProgress(workDataOf("stage" to "Exportando o melhor trecho", "percent" to 100))
             val cutRequest = OneTimeWorkRequestBuilder<VideoCutWorker>()
                 .setInputData(workDataOf(
-                    VideoCutWorker.KEY_URI to uriText,
+                    VideoCutWorker.KEY_URI to uriText,\n                    VideoCutWorker.KEY_JOB_TAG to inputData.getString(KEY_JOB_TAG).orEmpty(),
                     VideoCutWorker.KEY_START_MS to chosenStartMs,
                     VideoCutWorker.KEY_DURATION_MS to requestedDuration
                 )).build()
@@ -321,6 +321,6 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
     companion object {
         const val KEY_URI = "video_uri"
         const val KEY_DURATION_MS = "duration_ms"
-        const val KEY_TOPIC = "topic"
+        const val KEY_TOPIC = "topic"\n        const val KEY_JOB_TAG = "job_tag"
     }
 }
