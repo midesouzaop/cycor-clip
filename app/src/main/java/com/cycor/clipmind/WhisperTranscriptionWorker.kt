@@ -81,12 +81,20 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
 
             val transcript = result.toString().trim()
             if (transcript.isBlank()) throw IllegalStateException("O Whisper não identificou fala neste vídeo.")
-            val outputDir = File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOCUMENTS), "ClipMind")
-            if (!outputDir.exists()) outputDir.mkdirs()
-            val output = File(outputDir, "transcricao-${System.currentTimeMillis()}.txt")
-            output.writeText(transcript, Charsets.UTF_8)
-            notifyDone(output)
-            Result.success(androidx.work.workDataOf("transcript_path" to output.absolutePath))
+            val fileName = "transcricao-${System.currentTimeMillis()}.txt"
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Documents/ClipMind")
+            }
+            val outputUri = applicationContext.contentResolver.insert(
+                android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
+            ) ?: throw IllegalStateException("Não foi possível criar o arquivo de transcrição.")
+            applicationContext.contentResolver.openOutputStream(outputUri)?.bufferedWriter(Charsets.UTF_8)?.use {
+                it.write(transcript)
+            } ?: throw IllegalStateException("Não foi possível salvar a transcrição.")
+            notifyDone()
+            Result.success(androidx.work.workDataOf("transcript_uri" to outputUri.toString()))
         } catch (t: Throwable) {
             if (t is InterruptedException) Result.failure()
             else Result.failure(androidx.work.workDataOf("error" to (t.message ?: "Falha na transcrição local.")))
@@ -200,7 +208,7 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
         }
     }
 
-    private fun notifyDone(file: File) {
+    private fun notifyDone() {
         val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
         val channel = "clipmind_transcription"
         if (android.os.Build.VERSION.SDK_INT >= 26) {
