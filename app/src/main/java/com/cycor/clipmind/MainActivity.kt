@@ -259,13 +259,19 @@ private fun ClipMindScreen(activity: ComponentActivity) {
                     val selected = videoUri
                     if (selected == null) {
                         status = if (youtubePreview != null) "Link identificado. Importe o arquivo original para iniciar a edição." else "Cole um link válido ou selecione um arquivo de vídeo."
+                    } else if (!whisperModelReady) {
+                        status = "Prepare primeiro o modelo Whisper offline."
                     } else {
                         val durationMs = when (duration) { "1 minuto" -> 60_000L; "10 minutos" -> 600_000L; else -> 300_000L }
-                        val request = OneTimeWorkRequestBuilder<VideoCutWorker>()
-                            .setInputData(workDataOf(VideoCutWorker.KEY_URI to selected.toString(), VideoCutWorker.KEY_DURATION_MS to durationMs))
+                        val request = OneTimeWorkRequestBuilder<WhisperTranscriptionWorker>()
+                            .setInputData(workDataOf(
+                                WhisperTranscriptionWorker.KEY_URI to selected.toString(),
+                                WhisperTranscriptionWorker.KEY_DURATION_MS to durationMs,
+                                WhisperTranscriptionWorker.KEY_TOPIC to topic
+                            ))
                             .setBackoffCriteria(androidx.work.BackoffPolicy.LINEAR, 20, TimeUnit.SECONDS).build()
                         WorkManager.getInstance(activity).enqueue(request)
-                        status = "Corte local iniciado em segundo plano. Você receberá uma notificação quando terminar."
+                        status = "Analisando a fala e selecionando o melhor trecho. A exportação será automática."
                     }
                 }, modifier = Modifier.fillMaxWidth().height(54.dp), shape = RoundedCornerShape(16.dp)) {
                     Icon(Icons.Rounded.AutoAwesome, null); Spacer(Modifier.width(9.dp)); Text("GERAR CORTES", fontWeight = FontWeight.Bold)
@@ -280,7 +286,7 @@ private fun ClipMindScreen(activity: ComponentActivity) {
                     Icon(Icons.Rounded.Image, tint = Pink, contentDescription = null)
                     Text("Identificação por link • importação e processamento local", color = Color(0xFFAFBAC5), fontSize = 12.sp)
                 }
-                Text("ClipMind 0.6 • transcrição local em desenvolvimento", color = Color(0xFF738292), fontSize = 10.sp)
+                Text("ClipMind 0.7 • seleção automática de trechos offline", color = Color(0xFF738292), fontSize = 10.sp)
             }
         }
     }
