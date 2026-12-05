@@ -2,99 +2,163 @@ package com.cycor.clipmind
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.ContentValues
 import android.content.Context
-import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import java.io.File
+import java.io.FileOutputStream
 import java.nio.ByteBuffer
 
-/** Local, offline first-pass cutter. It remuxes the opening segment without re-encoding. */
+/**
+ * First local export pipeline.
+ * Copies the opening segment without re-encoding and publishes it to the user's Movies folder.
+ * This is a deterministic trim, not AI-selected highlights yet.
+ */
 class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
         val uriText = inputData.getString(KEY_URI) ?: return Result.failure()
         val durationMs = inputData.getLong(KEY_DURATION_MS, 300_000L).coerceIn(60_000L, 600_000L)
-        val outputDir = File(applicationContext.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "ClipMind")
-        if (!outputDir.exists() && !outputDir.mkdirs()) return Result.failure()
-        val output = File(outputDir, "ClipMind_${System.currentTimeMillis()}.mp4")
+        val fileName = "ClipMind_${System.currentTimeMillis()}.mp4"
         val extractor = MediaExtractor()
         var muxer: MediaMuxer? = null
+        var outputUri: Uri? = null
+        var outputFile: File? = null
+        var pendingPublished = false
+
         return try {
             extractor.setDataSource(applicationContext, Uri.parse(uriText), null)
-            val selected = mutableMapOf<Int, Int>()
-            var videoFound = false
+            val selectedTracks = mutableListOf<Int>()
+            var hasVideo = false
             for (i in 0 until extractor.trackCount) {
                 val format = extractor.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
                 if (mime.startsWith("video/") || mime.startsWith("audio/")) {
-                    extractor.selectTrack(i)
-                    selected[i] = i
-                    if (mime.startsWith("video/")) videoFound = true
+                    selectedTracks += i
+                    if (mime.startsWith("video/")) hasVideo = true
                 }
             }
-            if (!videoFound || selected.isEmpty()) return Result.failure()
-            muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            val outputTracks = mutableMapOf<Int, Int>()
-            selected.keys.forEach { inputTrack -> outputTracks[inputTrack] = muxer.addTrack(extractor.getTrackFormat(inputTrack)) }
+            if (!hasVideo || selectedTracks.isEmpty()) {
+                throw IllegalArgumentException("O arquivo não contém uma faixa de vídeo compatível.")
+            }
+
+            val outputDescriptor = if (Build.VERSION.SDK_INT >= 29) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
+                    put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                    put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/ClipMind")
+                    put(MediaStore.Video.Media.IS_PENDING, 1)
+                }
+                outputUri = applicationContext.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("Não foi possível criar o arquivo de saída.")
+                applicationContext.contentResolver.openFileDescriptor(outputUri!!, "w")
+                    ?: throw IllegalStateException("Não foi possível abrir o arquivo de saída.")
+            } else {
+                val dir = File(applicationContext.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "ClipMind")
+                if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("Não foi possível criar a pasta de saída.")
+                outputFile = File(dir, fileName)
+                null
+            }
+
+            muxer = if (outputDescriptor != null) {
+                MediaMuxer(outputDescriptor.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            } else {
+                MediaMuxer(outputFile!!.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            }
+
+            val trackMap = mutableMapOf<Int, Int>()
+            selectedTracks.forEach { index -> trackMap[index] = muxer.addTrack(extractor.getTrackFormat(index)) }
             muxer.start()
-            val startUs = 0L
+
+            val maxBuffer = selectedTracks.maxOf { index ->
+                val format = extractor.getTrackFormat(index)
+                if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                    format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).coerceAtLeast(256 * 1024)
+                } else 2 * 1024 * 1024
+            }.coerceAtMost(8 * 1024 * 1024)
+            val buffer = ByteBuffer.allocateDirect(maxBuffer)
+            val info = android.media.MediaCodec.BufferInfo()
             val endUs = durationMs * 1000L
-            val maxBuffer = selected.keys.maxOf { track ->
-                val f = extractor.getTrackFormat(track)
-                if (f.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) f.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).coerceAtLeast(256 * 1024) else 2 * 1024 * 1024
-            }.coerceAtMost(16 * 1024 * 1024)
-            val buffer = ByteBuffer.allocate(maxBuffer)
-            val info = MediaCodec.BufferInfo()
-            var writtenSamples = 0
+            var samples = 0
+
+            extractor.seekTo(0L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
             while (!isStopped) {
                 buffer.clear()
-                val track = extractor.sampleTrackIndex
-                if (track < 0) break
-                val time = extractor.sampleTime
-                if (time < 0 || time >= endUs) break
+                val inputTrack = extractor.sampleTrackIndex
+                if (inputTrack < 0) break
+                val sampleTime = extractor.sampleTime
+                if (sampleTime < 0 || sampleTime >= endUs) break
                 val size = extractor.readSampleData(buffer, 0)
                 if (size < 0) break
-                info.set(0, size, (time - startUs).coerceAtLeast(0L), extractor.sampleFlags)
-                val outTrack = outputTracks[track]
-                if (outTrack != null) { muxer.writeSampleData(outTrack, buffer, info); writtenSamples++ }
+                val outTrack = trackMap[inputTrack]
+                if (outTrack != null) {
+                    info.set(0, size, sampleTime, extractor.sampleFlags)
+                    muxer.writeSampleData(outTrack, buffer, info)
+                    samples++
+                }
                 extractor.advance()
             }
-            if (writtenSamples == 0) throw IllegalStateException("Nenhum quadro de vídeo pôde ser exportado")
+
+            if (isStopped) throw InterruptedException("Processamento cancelado.")
+            if (samples == 0) throw IllegalStateException("Não foi possível ler quadros do vídeo.")
             muxer.stop()
-            showFinishedNotification(output)
-            Result.success(androidx.work.Data.Builder().putString(KEY_OUTPUT, output.absolutePath).build())
+            muxer.release()
+            muxer = null
+            outputDescriptor?.close()
+
+            if (Build.VERSION.SDK_INT >= 29 && outputUri != null) {
+                val publish = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+                applicationContext.contentResolver.update(outputUri!!, publish, null, null)
+                pendingPublished = true
+            }
+
+            showFinishedNotification(fileName)
+            val result = androidx.work.Data.Builder()
+                .putString(KEY_OUTPUT, outputUri?.toString() ?: outputFile?.absolutePath)
+                .putString(KEY_FILE_NAME, fileName)
+                .build()
+            Result.success(result)
         } catch (t: Throwable) {
-            output.delete()
-            Result.failure(androidx.work.Data.Builder().putString("error", t.message ?: "Falha ao processar vídeo").build())
+            if (outputUri != null && !pendingPublished) {
+                try { applicationContext.contentResolver.delete(outputUri!!, null, null) } catch (_: Throwable) {}
+            }
+            outputFile?.delete()
+            if (t is InterruptedException) Result.failure()
+            else Result.failure(androidx.work.Data.Builder().putString("error", t.message ?: "Falha ao processar vídeo").build())
         } finally {
             try { muxer?.release() } catch (_: Throwable) {}
             extractor.release()
         }
     }
 
-    private fun showFinishedNotification(file: File) {
+    private fun showFinishedNotification(fileName: String) {
         val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channelId = "clipmind_jobs"
-        if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(NotificationChannel(channelId, "Processamento ClipMind", NotificationManager.IMPORTANCE_DEFAULT))
+        if (Build.VERSION.SDK_INT >= 26) {
+            manager.createNotificationChannel(NotificationChannel(channelId, "Processamento ClipMind", NotificationManager.IMPORTANCE_DEFAULT))
+        }
         val notification = NotificationCompat.Builder(applicationContext, channelId)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("ClipMind: vídeo pronto")
-            .setContentText("Arquivo salvo na pasta privada de mídia do ClipMind")
-            .setStyle(NotificationCompat.BigTextStyle().bigText("Seu primeiro corte local foi salvo em ${file.name}. Abra a pasta de mídia do ClipMind para acessar o arquivo."))
-            .setAutoCancel(true).build()
-        manager.notify(file.name.hashCode(), notification)
+            .setContentTitle("ClipMind: corte exportado")
+            .setContentText("Salvo em Filmes/ClipMind/$fileName")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("Seu vídeo foi exportado para a pasta Filmes/ClipMind e está disponível na galeria."))
+            .setAutoCancel(true)
+            .build()
+        manager.notify(fileName.hashCode(), notification)
     }
 
     companion object {
         const val KEY_URI = "video_uri"
         const val KEY_DURATION_MS = "duration_ms"
         const val KEY_OUTPUT = "output_path"
+        const val KEY_FILE_NAME = "output_file_name"
     }
 }
