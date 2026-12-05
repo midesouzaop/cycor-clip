@@ -5,16 +5,26 @@ import android.os.Bundle
 import android.os.Build
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -30,6 +40,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -40,6 +51,50 @@ private val Ink = Color(0xFF111923)
 private val Panel = Color(0xFF1B2734)
 private val Blue = Color(0xFF8FA9C2)
 private val Pink = Color(0xFFD65A9E)
+
+private data class YoutubePreview(val id: String, val title: String, val author: String, val thumbnail: Bitmap?)
+
+private fun youtubeVideoId(raw: String): String? {
+    return try {
+        val uri = Uri.parse(raw.trim())
+        val host = (uri.host ?: "").lowercase()
+        when {
+            host == "youtu.be" || host == "www.youtu.be" -> uri.lastPathSegment?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) }
+            host.endsWith("youtube.com") || host == "youtube-nocookie.com" -> {
+                val candidate = when {
+                    uri.path == "/watch" -> uri.getQueryParameter("v")
+                    uri.pathSegments.firstOrNull() in listOf("shorts", "embed", "live") -> uri.pathSegments.getOrNull(1)
+                    else -> null
+                }
+                candidate?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) }
+            }
+            else -> null
+        }
+    } catch (_: Exception) { null }
+}
+
+private suspend fun loadYoutubePreview(raw: String): YoutubePreview = withContext(Dispatchers.IO) {
+    val id = youtubeVideoId(raw) ?: throw IllegalArgumentException("Link do YouTube inválido.")
+    val encoded = URLEncoder.encode(raw.trim(), "UTF-8")
+    val metadataConnection = (URL("https://www.youtube.com/oembed?url=$encoded&format=json").openConnection() as HttpURLConnection).apply {
+        connectTimeout = 10000
+        readTimeout = 10000
+        setRequestProperty("User-Agent", "ClipMind/0.2 Android")
+    }
+    val metadata = try {
+        metadataConnection.inputStream.bufferedReader().use { JSONObject(it.readText()) }
+    } finally { metadataConnection.disconnect() }
+
+    val bitmapConnection = (URL("https://img.youtube.com/vi/$id/hqdefault.jpg").openConnection() as HttpURLConnection).apply {
+        connectTimeout = 10000
+        readTimeout = 10000
+    }
+    val bitmap = try {
+        bitmapConnection.inputStream.use { BitmapFactory.decodeStream(it) }
+    } catch (_: Exception) { null } finally { bitmapConnection.disconnect() }
+
+    YoutubePreview(id, metadata.optString("title", "Vídeo do YouTube"), metadata.optString("author_name", "Canal do YouTube"), bitmap)
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -57,6 +112,9 @@ private fun ClipMindScreen(activity: ComponentActivity) {
     var videoUri by remember { mutableStateOf<Uri?>(null) }
     var videoName by remember { mutableStateOf("Nenhum vídeo selecionado") }
     var youtubeUrl by remember { mutableStateOf("") }
+    var youtubePreview by remember { mutableStateOf<YoutubePreview?>(null) }
+    var previewMessage by remember { mutableStateOf("Cole um link do YouTube para identificar o vídeo.") }
+    var previewLoading by remember { mutableStateOf(false) }
     var topic by remember { mutableStateOf("") }
     var duration by remember { mutableStateOf("5 minutos") }
     var status by remember { mutableStateOf("Pronto para receber seu vídeo") }
@@ -65,7 +123,27 @@ private fun ClipMindScreen(activity: ComponentActivity) {
             try { activity.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
             videoUri = uri
             videoName = uri.lastPathSegment ?: "Vídeo selecionado"
-            status = "Vídeo selecionado. Pronto para criar um primeiro corte local."
+            status = "Arquivo importado. Pronto para processamento local."
+        }
+    }
+
+    LaunchedEffect(youtubeUrl) {
+        youtubePreview = null
+        val candidate = youtubeUrl.trim()
+        if (candidate.isBlank()) {
+            previewMessage = "Cole um link do YouTube para identificar o vídeo."
+        } else if (youtubeVideoId(candidate) == null) {
+            previewMessage = "Aguardando um link válido do YouTube."
+        } else {
+            delay(650)
+            previewLoading = true
+            previewMessage = "Identificando vídeo..."
+            try {
+                youtubePreview = loadYoutubePreview(candidate)
+                previewMessage = "Vídeo identificado. Importe o arquivo original para liberar a edição."
+            } catch (error: Exception) {
+                previewMessage = error.message ?: "Não foi possível carregar a prévia. Verifique a conexão."
+            } finally { previewLoading = false }
         }
     }
 
@@ -92,7 +170,7 @@ private fun ClipMindScreen(activity: ComponentActivity) {
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Transforme vídeos em conteúdo.", fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Primeiro motor local de corte. Sem cadastro e sem envio para a nuvem.", color = Color(0xFFAFBAC5), fontSize = 14.sp)
+                    Text("Processamento local, sem cadastro e sem envio do vídeo para a nuvem.", color = Color(0xFFAFBAC5), fontSize = 14.sp)
                 }
 
                 Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(20.dp)) {
@@ -102,9 +180,27 @@ private fun ClipMindScreen(activity: ComponentActivity) {
                             Spacer(Modifier.width(8.dp))
                             Text("1. Adicionar vídeo", fontWeight = FontWeight.SemiBold)
                         }
-                        OutlinedTextField(value = youtubeUrl, onValueChange = { youtubeUrl = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Link do YouTube (em desenvolvimento)") }, placeholder = { Text("https://youtube.com/...") }, singleLine = true)
+                        OutlinedTextField(
+                            value = youtubeUrl,
+                            onValueChange = { youtubeUrl = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Link do YouTube") },
+                            placeholder = { Text("https://youtube.com/...") },
+                            singleLine = true
+                        )
+                        if (previewLoading) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth(), color = Pink)
+                        }
+                        youtubePreview?.let { preview ->
+                            preview.thumbnail?.let { bitmap ->
+                                Image(bitmap.asImageBitmap(), contentDescription = "Miniatura do vídeo", modifier = Modifier.fillMaxWidth().height(170.dp), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                            }
+                            Text(preview.title, fontWeight = FontWeight.SemiBold)
+                            Text(preview.author, color = Blue, fontSize = 12.sp)
+                        }
+                        Text(previewMessage, color = Color(0xFFAFBAC5), fontSize = 12.sp)
                         OutlinedButton(onClick = { picker.launch(arrayOf("video/*")) }, modifier = Modifier.fillMaxWidth()) {
-                            Icon(Icons.Rounded.VideoLibrary, null); Spacer(Modifier.width(8.dp)); Text("Escolher vídeo do celular")
+                            Icon(Icons.Rounded.VideoLibrary, null); Spacer(Modifier.width(8.dp)); Text("Importar arquivo original do celular")
                         }
                         Text(videoName, color = Blue, fontSize = 12.sp)
                     }
@@ -112,9 +208,9 @@ private fun ClipMindScreen(activity: ComponentActivity) {
 
                 Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(20.dp)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("2. Assunto (próxima versão)", fontWeight = FontWeight.SemiBold)
-                        OutlinedTextField(value = topic, onValueChange = { topic = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Assunto (deixe vazio para a IA decidir)") }, placeholder = { Text("Disponível na versão inteligente futura") }, singleLine = true)
-                        Text("Duração do primeiro corte local", color = Blue, fontSize = 12.sp)
+                        Text("2. Personalizar cortes", fontWeight = FontWeight.SemiBold)
+                        OutlinedTextField(value = topic, onValueChange = { topic = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Assunto (opcional)") }, placeholder = { Text("Deixe vazio para seleção automática") }, singleLine = true)
+                        Text("Duração do corte", color = Blue, fontSize = 12.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf("1 minuto", "5 minutos", "10 minutos").forEach { option ->
                                 FilterChip(selected = duration == option, onClick = { duration = option }, label = { Text(option) })
@@ -125,8 +221,9 @@ private fun ClipMindScreen(activity: ComponentActivity) {
 
                 Button(onClick = {
                     val selected = videoUri
-                    if (selected == null) { status = "Selecione um arquivo de vídeo primeiro." }
-                    else {
+                    if (selected == null) {
+                        status = if (youtubePreview != null) "Link identificado. Importe o arquivo original para iniciar a edição." else "Cole um link válido ou selecione um arquivo de vídeo."
+                    } else {
                         val durationMs = when (duration) { "1 minuto" -> 60_000L; "10 minutos" -> 600_000L; else -> 300_000L }
                         val request = OneTimeWorkRequestBuilder<VideoCutWorker>()
                             .setInputData(workDataOf(VideoCutWorker.KEY_URI to selected.toString(), VideoCutWorker.KEY_DURATION_MS to durationMs))
@@ -145,7 +242,7 @@ private fun ClipMindScreen(activity: ComponentActivity) {
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Rounded.Image, tint = Pink, contentDescription = null)
-                    Text("Primeiro corte local • processamento em segundo plano", color = Color(0xFFAFBAC5), fontSize = 12.sp)
+                    Text("Identificação por link • importação e processamento local", color = Color(0xFFAFBAC5), fontSize = 12.sp)
                 }
                 Text("ClipMind 0.2 • motor local experimental", color = Color(0xFF738292), fontSize = 10.sp)
             }
