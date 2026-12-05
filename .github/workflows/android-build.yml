@@ -27,6 +27,10 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Download sherpa-onnx Android runtime
+        run: |
+          mkdir -p app/libs
+          curl -fL --retry 3 https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar -o app/libs/sherpa-onnx-2.0.3.aar
       - name: Build debug APK
         run: gradle --no-daemon assembleDebug
       - name: Upload APK
