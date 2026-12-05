@@ -2,6 +2,8 @@ package com.cycor.clipmind
 
 import android.content.Context
 import android.net.Uri
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.MediaItem
@@ -20,6 +22,36 @@ import kotlin.coroutines.resume
  * profile (H.264 video + AAC audio) for transcription and clipping.
  */
 object VideoNormalizer {
+    /** Avoid full re-encoding for common MP4 files already using H.264 + AAC. */
+    fun requiresNormalization(context: Context, source: Uri): Boolean {
+        val extractor = MediaExtractor()
+        return try {
+            if (source.scheme == "file") extractor.setDataSource(source.path!!)
+            else extractor.setDataSource(context, source, null)
+            var hasVideo = false
+            var hasAudio = false
+            var compatible = true
+            for (index in 0 until extractor.trackCount) {
+                val mime = extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME) ?: continue
+                when {
+                    mime.startsWith("video/") -> {
+                        hasVideo = true
+                        if (mime != MimeTypes.VIDEO_H264) compatible = false
+                    }
+                    mime.startsWith("audio/") -> {
+                        hasAudio = true
+                        if (mime != MimeTypes.AUDIO_AAC) compatible = false
+                    }
+                }
+            }
+            !(hasVideo && hasAudio && compatible)
+        } catch (_: Throwable) {
+            true
+        } finally {
+            extractor.release()
+        }
+    }
+
     suspend fun normalize(context: Context, source: Uri): File =
         suspendCancellableCoroutine { continuation ->
             val output = File(context.cacheDir, "clipmind_normalized_${System.currentTimeMillis()}_${java.util.UUID.randomUUID()}.mp4")
