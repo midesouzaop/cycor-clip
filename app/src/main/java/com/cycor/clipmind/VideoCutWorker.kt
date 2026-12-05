@@ -43,16 +43,20 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
         return try {
             setProgress(androidx.work.workDataOf("stage" to "Preparando vídeo para edição", "percent" to 1))
             val sourceUri = Uri.parse(uriText)
-            val sharedNormalizedPath = sourceUri.path?.startsWith(applicationContext.cacheDir.absolutePath) == true
-            normalizedFile = if (sourceUri.scheme == "file" && sharedNormalizedPath) {
-                File(sourceUri.path!!)
-            } else {
-                deleteNormalizedFile = true
-                VideoNormalizer.normalize(applicationContext, sourceUri)
+            val sharedNormalizedPath = sourceUri.scheme == "file" &&
+                sourceUri.path?.startsWith(applicationContext.cacheDir.absolutePath) == true
+            val workingUri = when {
+                sharedNormalizedPath -> sourceUri
+                VideoNormalizer.requiresNormalization(applicationContext, sourceUri) -> {
+                    deleteNormalizedFile = true
+                    normalizedFile = VideoNormalizer.normalize(applicationContext, sourceUri)
+                    Uri.fromFile(normalizedFile!!)
+                }
+                else -> sourceUri
             }
             if (isStopped) throw InterruptedException("Processamento cancelado.")
-            val normalizedUri = Uri.fromFile(normalizedFile!!)
-            extractor.setDataSource(normalizedFile!!.absolutePath)
+            if (workingUri.scheme == "file") extractor.setDataSource(workingUri.path!!)
+            else extractor.setDataSource(applicationContext, workingUri, null)
 
             val selectedTracks = mutableListOf<Int>()
             var videoTrack = -1
@@ -76,7 +80,8 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
             if (videoDurationUs <= 0L) {
                 val retriever = MediaMetadataRetriever()
                 try {
-                    retriever.setDataSource(normalizedFile!!.absolutePath)
+                    if (workingUri.scheme == "file") retriever.setDataSource(workingUri.path!!)
+                    else retriever.setDataSource(applicationContext, workingUri)
                     videoDurationUs = (retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) * 1000L
                 } finally { retriever.release() }
             }
@@ -166,7 +171,7 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
             val coverTimes = listOf(safeStartMs + 1000L, safeStartMs + safeDurationMs / 2L, safeStartMs + (safeDurationMs * 0.85f).toLong())
             val coverRefs = mutableListOf<String>()
             coverTimes.forEachIndexed { index, time ->
-                val cover = try { createCover(normalizedUri, fileName.removeSuffix(".mp4") + "_capa" + (index + 1) + ".jpg", time) } catch (_: Throwable) { Pair(null, null) }
+                val cover = try { createCover(workingUri, fileName.removeSuffix(".mp4") + "_capa" + (index + 1) + ".jpg", time) } catch (_: Throwable) { Pair(null, null) }
                 coverRefs += (cover.first?.toString() ?: cover.second.orEmpty())
                 if (index == 0) { coverUri = cover.first; coverPath = cover.second }
             }
