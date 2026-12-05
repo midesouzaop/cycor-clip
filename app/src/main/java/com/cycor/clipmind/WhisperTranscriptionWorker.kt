@@ -75,9 +75,7 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
                     engine.decode(stream)
                     val decoded = engine.getResult(stream)
                     val text = decoded.text.trim()
-                    if (text.isNotBlank()) result.append(text).append("
-
-")
+                    if (text.isNotBlank()) result.append(text).append("\n\n")
                     subtitleCues.addAll(buildCues(decoded.tokens, decoded.timestamps, start / 16000f))
                 } finally {
                     stream.release()
@@ -125,11 +123,7 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
                 ?: throw IllegalStateException("Não foi possível criar o arquivo SRT.")
             applicationContext.contentResolver.openOutputStream(srtUri)?.bufferedWriter(Charsets.UTF_8)?.use { writer ->
                 subtitleCues.forEachIndexed { index, cue ->
-                    writer.write("${index + 1}
-${formatSrtTime(cue.start)} --> ${formatSrtTime(cue.end)}
-${cue.text}
-
-")
+                    writer.write("${index + 1}\n${formatSrtTime(cue.start)} --> ${formatSrtTime(cue.end)}\n${cue.text}\n\n")
                 }
             } ?: throw IllegalStateException("Não foi possível salvar as legendas.")
             notifyDone()
