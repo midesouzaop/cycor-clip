@@ -45,7 +45,7 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
                     decoder = decoder.absolutePath,
                     language = "pt",
                     task = "transcribe",
-                    enableSegmentTimestamps = true
+                    enableTokenTimestamps = true
                 ),
                 tokens = tokens.absolutePath,
                 modelType = "whisper",
@@ -58,6 +58,7 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
             recognizer = engine
 
             val result = StringBuilder()
+            val subtitleCues = mutableListOf<SubtitleCue>()
             val chunkSize = 30 * 16000
             val chunks = ceil(audio.size.toDouble() / chunkSize).toInt()
             for (index in 0 until chunks) {
@@ -69,8 +70,10 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
                 try {
                     stream.acceptWaveform(samples, sampleRate = 16000)
                     engine.decode(stream)
-                    val text = engine.getResult(stream).text.trim()
+                    val decoded = engine.getResult(stream)
+                    val text = decoded.text.trim()
                     if (text.isNotBlank()) result.append(text).append("\n\n")
+                    subtitleCues.addAll(buildCues(decoded.tokens, decoded.timestamps, start / 16000f))
                 } finally {
                     stream.release()
                 }
@@ -104,6 +107,38 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
         }
     }
 
+    private data class SubtitleCue(val start: Float, val end: Float, val text: String)
+
+    private fun buildCues(tokens: Array<String>, timestamps: FloatArray, offsetSeconds: Float): List<SubtitleCue> {
+        val cues = mutableListOf<SubtitleCue>()
+        var text = StringBuilder()
+        var cueStart = -1f
+        var lastTime = 0f
+        var cueEnd = 0f
+        fun flush() {
+            val value = text.toString().trim()
+            if (value.isNotBlank() && cueStart >= 0f) cues += SubtitleCue(offsetSeconds + cueStart, offsetSeconds + max(cueStart + 0.35f, cueEnd), value)
+            text = StringBuilder()
+            cueStart = -1f
+        }
+        for (i in tokens.indices) {
+            val time = timestamps.getOrNull(i) ?: continue
+            val token = tokens[i].replace("▁", " ")
+            if (token.isBlank()) continue
+            if (cueStart >= 0f && (time - lastTime > 1.25f || text.length + token.length > 46 || time - cueStart > 4.5f)) flush()
+            if (cueStart < 0f) cueStart = time
+            text.append(token)
+            lastTime = time
+            cueEnd = timestamps.getOrNull(i + 1) ?: (time + 0.45f)
+        }
+        flush()
+        return cues
+    }
+
+    private fun formatSrtTime(seconds: Float): String {
+        val millis = (seconds.coerceAtLeast(0f) * 1000).toLong()
+        return "%02d:%02d:%02d,%03d".format(millis / 3600000, (millis % 3600000) / 60000, (millis % 60000) / 1000, millis % 1000)
+    }
     /** Decode the first audio track to mono 16 kHz float PCM using Android codecs. */
     private fun decodeAudio(uri: Uri): FloatArray {
         val extractor = MediaExtractor()
