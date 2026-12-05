@@ -90,17 +90,21 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
             if (transcript.isBlank()) throw IllegalStateException("O Whisper não identificou fala neste vídeo.")
             val requestedDuration = inputData.getLong(KEY_DURATION_MS, 300_000L).coerceIn(60_000L, 600_000L)
             val topic = inputData.getString(KEY_TOPIC).orEmpty().trim()
-            val chosenStartMs = chooseHighlightStart(subtitleCues, requestedDuration / 1000f, topic) * 1000L
-            setProgress(workDataOf("stage" to "Exportando o melhor trecho", "percent" to 100))
-            val cutBuilder = OneTimeWorkRequestBuilder<VideoCutWorker>()
-                .setInputData(workDataOf(
-                    VideoCutWorker.KEY_URI to uriText,
-                    VideoCutWorker.KEY_START_MS to chosenStartMs,
-                    VideoCutWorker.KEY_DURATION_MS to requestedDuration
-                ))
-            inputData.getString(KEY_JOB_TAG)?.takeIf { it.isNotBlank() }?.let { cutBuilder.addTag(it) }
-            val cutRequest = cutBuilder.build()
-            WorkManager.getInstance(applicationContext).enqueue(cutRequest)
+            val starts = chooseHighlightStarts(subtitleCues, requestedDuration / 1000f, topic, 10)
+            setProgress(workDataOf("stage" to "Preparando 10 opções de corte", "percent" to 100))
+            val jobTag = inputData.getString(KEY_JOB_TAG)
+            val requests = starts.mapIndexed { index, startSeconds ->
+                val builder = OneTimeWorkRequestBuilder<VideoCutWorker>()
+                    .setInputData(workDataOf(
+                        VideoCutWorker.KEY_URI to uriText,
+                        VideoCutWorker.KEY_START_MS to (startSeconds * 1000L),
+                        VideoCutWorker.KEY_DURATION_MS to requestedDuration,
+                        VideoCutWorker.KEY_OPTION_NUMBER to (index + 1)
+                    ))
+                jobTag?.takeIf { it.isNotBlank() }?.let { builder.addTag(it) }
+                builder.build()
+            }
+            WorkManager.getInstance(applicationContext).enqueue(requests)
             val fileName = "transcricao-${System.currentTimeMillis()}.txt"
             val values = android.content.ContentValues().apply {
                 put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName)
@@ -138,27 +142,30 @@ class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
 
     private data class SubtitleCue(val start: Float, val end: Float, val text: String)
 
-    private fun chooseHighlightStart(cues: List<SubtitleCue>, requestedSeconds: Float, topic: String): Float {
-        if (cues.isEmpty()) return 0f
+    private fun chooseHighlightStarts(cues: List<SubtitleCue>, requestedSeconds: Float, topic: String, count: Int): List<Float> {
+        if (cues.isEmpty()) return listOf(0f)
         val totalSeconds = cues.maxOf { it.end }.coerceAtLeast(1f)
         val window = min(requestedSeconds, totalSeconds)
-        if (totalSeconds <= window) return 0f
+        if (totalSeconds <= window) return listOf(0f)
         val topicTerms = topic.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 3 }.toSet()
-        val candidates = (0..(totalSeconds / 30f).toInt()).map { it * 30f }.filter { it < totalSeconds }
-        var bestStart = 0f
-        var bestScore = Double.NEGATIVE_INFINITY
-        for (start in candidates) {
+        val step = max(15f, window * 0.35f)
+        val candidates = generateSequence(0f) { it + step }.takeWhile { it + window <= totalSeconds }.toList()
+        val ranked = candidates.map { start ->
             val selected = cues.filter { it.start < start + window && it.end > start }
-            if (selected.isEmpty()) continue
             val words = Regex("[\\p{L}\\p{N}]{3,}").findAll(selected.joinToString(" ") { it.text }.lowercase()).map { it.value }.toList()
             val uniqueRatio = if (words.isEmpty()) 0.0 else words.toSet().size.toDouble() / words.size
             val density = words.size.toDouble() / window
             val emphasis = selected.sumOf { cue -> cue.text.count { it == '?' || it == '!' }.toDouble() }
             val topicHits = if (topicTerms.isEmpty()) 0 else words.count { it in topicTerms }
             val score = density * 2.0 + uniqueRatio * 8.0 + emphasis * 0.35 + topicHits * (if (topicTerms.isEmpty()) 0.0 else 3.0)
-            if (score > bestScore) { bestScore = score; bestStart = start }
+            start to score
+        }.sortedByDescending { it.second }
+        val selected = mutableListOf<Float>()
+        for ((start, _) in ranked) {
+            if (selected.none { kotlin.math.abs(it - start) < window * 0.65f }) selected += start
+            if (selected.size == count) break
         }
-        return bestStart
+        return selected.ifEmpty { listOf(0f) }.sorted()
     }
 
     private fun buildCues(tokens: Array<String>, timestamps: FloatArray, offsetSeconds: Float): List<SubtitleCue> {
