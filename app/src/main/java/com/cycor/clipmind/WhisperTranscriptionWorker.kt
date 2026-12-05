@@ -1,0 +1,230 @@
+package com.cycor.clipmind
+
+import android.content.Context
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.net.Uri
+import androidx.work.CoroutineWorker
+import androidx.work.WorkerParameters
+import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineRecognizer
+import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
+import java.io.File
+import java.nio.ByteOrder
+import java.nio.ByteBuffer
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
+
+/** Offline Portuguese transcription for a user-imported local video. */
+class WhisperTranscriptionWorker(context: Context, params: WorkerParameters) :
+    CoroutineWorker(context, params) {
+
+    override suspend fun doWork(): Result {
+        val uriText = inputData.getString(KEY_URI) ?: return Result.failure()
+        val modelDir = File(applicationContext.filesDir, "models/whisper-tiny")
+        val encoder = File(modelDir, "tiny-encoder.int8.onnx")
+        val decoder = File(modelDir, "tiny-decoder.int8.onnx")
+        val tokens = File(modelDir, "tiny-tokens.txt")
+        if (!encoder.exists() || !decoder.exists() || !tokens.exists()) {
+            return Result.failure(androidx.work.workDataOf("error" to "Prepare primeiro o modelo de voz offline."))
+        }
+
+        var recognizer: OfflineRecognizer? = null
+        return try {
+            setProgress(androidx.work.workDataOf("stage" to "Lendo áudio do vídeo"))
+            val audio = decodeAudio(Uri.parse(uriText))
+            if (audio.isEmpty()) throw IllegalStateException("Não foi possível extrair áudio deste vídeo.")
+
+            setProgress(androidx.work.workDataOf("stage" to "Carregando Whisper"))
+            val modelConfig = OfflineModelConfig(
+                whisper = OfflineWhisperModelConfig(
+                    encoder = encoder.absolutePath,
+                    decoder = decoder.absolutePath,
+                    language = "pt",
+                    task = "transcribe",
+                    enableSegmentTimestamps = true
+                ),
+                tokens = tokens.absolutePath,
+                modelType = "whisper",
+                numThreads = 4,
+                provider = "cpu"
+            )
+            recognizer = OfflineRecognizer(
+                config = OfflineRecognizerConfig(modelConfig = modelConfig)
+            )
+
+            val result = StringBuilder()
+            val chunkSize = 30 * 16000
+            val chunks = ceil(audio.size.toDouble() / chunkSize).toInt()
+            for (index in 0 until chunks) {
+                if (isStopped) throw InterruptedException("Transcrição cancelada.")
+                val start = index * chunkSize
+                val end = min(audio.size, start + chunkSize)
+                val samples = audio.copyOfRange(start, end)
+                val stream = recognizer.createStream()
+                try {
+                    stream.acceptWaveform(samples, sampleRate = 16000)
+                    recognizer.decode(stream)
+                    val text = recognizer.getResult(stream).text.trim()
+                    if (text.isNotBlank()) result.append(text).append("\n\n")
+                } finally {
+                    stream.release()
+                }
+                setProgress(androidx.work.workDataOf(
+                    "stage" to "Transcrevendo áudio",
+                    "percent" to ((index + 1) * 100 / chunks)
+                ))
+            }
+
+            val transcript = result.toString().trim()
+            if (transcript.isBlank()) throw IllegalStateException("O Whisper não identificou fala neste vídeo.")
+            val outputDir = File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOCUMENTS), "ClipMind")
+            if (!outputDir.exists()) outputDir.mkdirs()
+            val output = File(outputDir, "transcricao-${System.currentTimeMillis()}.txt")
+            output.writeText(transcript, Charsets.UTF_8)
+            notifyDone(output)
+            Result.success(androidx.work.workDataOf("transcript_path" to output.absolutePath))
+        } catch (t: Throwable) {
+            if (t is InterruptedException) Result.failure()
+            else Result.failure(androidx.work.workDataOf("error" to (t.message ?: "Falha na transcrição local.")))
+        } finally {
+            try { recognizer?.release() } catch (_: Exception) {}
+        }
+    }
+
+    /** Decode the first audio track to mono 16 kHz float PCM using Android codecs. */
+    private fun decodeAudio(uri: Uri): FloatArray {
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        try {
+            extractor.setDataSource(applicationContext, uri, null)
+            var track = -1
+            var sourceRate = 0
+            var channels = 1
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("audio/")) {
+                    track = i
+                    sourceRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    break
+                }
+            }
+            if (track < 0 || sourceRate <= 0) throw IllegalStateException("O arquivo não contém uma faixa de áudio compatível.")
+            extractor.selectTrack(track)
+            val inputFormat = extractor.getTrackFormat(track)
+            codec = MediaCodec.createDecoderByType(inputFormat.getString(MediaFormat.KEY_MIME)!!)
+            codec.configure(inputFormat, null, null, 0)
+            codec.start()
+
+            val accumulator = FloatAccumulator()
+            val info = MediaCodec.BufferInfo()
+            var inputDone = false
+            var outputDone = false
+            var outputRate = sourceRate
+            var outputChannels = channels
+            var pcmEncoding = android.media.AudioFormat.ENCODING_PCM_16BIT
+            while (!outputDone && !isStopped) {
+                if (!inputDone) {
+                    val inputIndex = codec.dequeueInputBuffer(10000)
+                    if (inputIndex >= 0) {
+                        val inputBuffer = codec.getInputBuffer(inputIndex)!!
+                        val size = extractor.readSampleData(inputBuffer, 0)
+                        if (size < 0) {
+                            codec.queueInputBuffer(inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            codec.queueInputBuffer(inputIndex, 0, size, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+                val outputIndex = codec.dequeueOutputBuffer(info, 10000)
+                when {
+                    outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val format = codec.outputFormat
+                        outputRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        outputChannels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            pcmEncoding = format.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        }
+                    }
+                    outputIndex >= 0 -> {
+                        val buffer = codec.getOutputBuffer(outputIndex)
+                        if (buffer != null && info.size > 0) {
+                            buffer.position(info.offset)
+                            buffer.limit(info.offset + info.size)
+                            val pcm = buffer.slice().order(ByteOrder.LITTLE_ENDIAN)
+                            val mono = if (pcmEncoding == android.media.AudioFormat.ENCODING_PCM_FLOAT) {
+                                FloatArray(info.size / 4) { pcm.getFloat() }
+                            } else {
+                                FloatArray(info.size / 2) { pcm.getShort() / 32768.0f }
+                            }
+                            val frames = mono.size / max(1, outputChannels)
+                            val downmixed = FloatArray(frames)
+                            for (frame in 0 until frames) {
+                                var sum = 0f
+                                for (channel in 0 until outputChannels) sum += mono[frame * outputChannels + channel]
+                                downmixed[frame] = sum / outputChannels
+                            }
+                            accumulator.append(resample(downmixed, outputRate, 16000))
+                        }
+                        codec.releaseOutputBuffer(outputIndex, false)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
+                    }
+                }
+            }
+            if (isStopped) throw InterruptedException("Transcrição cancelada.")
+            return accumulator.toArray()
+        } finally {
+            try { codec?.stop() } catch (_: Exception) {}
+            try { codec?.release() } catch (_: Exception) {}
+            extractor.release()
+        }
+    }
+
+    private fun resample(input: FloatArray, fromRate: Int, toRate: Int): FloatArray {
+        if (input.isEmpty()) return input
+        if (fromRate == toRate) return input
+        val outputSize = (input.size.toDouble() * toRate / fromRate).toInt().coerceAtLeast(1)
+        return FloatArray(outputSize) { i ->
+            val position = i.toDouble() * fromRate / toRate
+            val left = position.toInt().coerceIn(0, input.lastIndex)
+            val right = min(input.lastIndex, left + 1)
+            val fraction = (position - left).toFloat()
+            input[left] * (1f - fraction) + input[right] * fraction
+        }
+    }
+
+    private fun notifyDone(file: File) {
+        val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        val channel = "clipmind_transcription"
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            manager.createNotificationChannel(android.app.NotificationChannel(channel, "Transcrição ClipMind", android.app.NotificationManager.IMPORTANCE_DEFAULT))
+        }
+        manager.notify(503, androidx.core.app.NotificationCompat.Builder(applicationContext, channel)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("ClipMind: transcrição concluída")
+            .setContentText("Arquivo salvo em Documentos/ClipMind.")
+            .setAutoCancel(true).build())
+    }
+
+    private class FloatAccumulator {
+        private var values = FloatArray(32768)
+        private var count = 0
+        fun append(chunk: FloatArray) {
+            if (count + chunk.size > values.size) values = values.copyOf(max(values.size * 2, count + chunk.size))
+            chunk.copyInto(values, count)
+            count += chunk.size
+        }
+        fun toArray() = values.copyOf(count)
+    }
+
+    companion object {
+        const val KEY_URI = "video_uri"
+    }
+}
