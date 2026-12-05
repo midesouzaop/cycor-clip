@@ -13,6 +13,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.ExistingWorkPolicy
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import androidx.work.OneTimeWorkRequest
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -119,7 +120,14 @@ private fun ClipMindScreen(activity: ComponentActivity) {
     var topic by remember { mutableStateOf("") }
     var duration by remember { mutableStateOf("5 minutos") }
     var status by remember { mutableStateOf("Pronto para receber seu vídeo") }
-    val whisperModelReady = remember { java.io.File(activity.filesDir, "models/whisper-tiny/tiny-encoder.int8.onnx").exists() && java.io.File(activity.filesDir, "models/whisper-tiny/tiny-decoder.int8.onnx").exists() && java.io.File(activity.filesDir, "models/whisper-tiny/tiny-tokens.txt").exists() }
+    var whisperModelReady by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val dir = java.io.File(activity.filesDir, "models/whisper-tiny")
+            whisperModelReady = listOf("tiny-encoder.int8.onnx", "tiny-decoder.int8.onnx", "tiny-tokens.txt").all { java.io.File(dir, it).exists() }
+            delay(1000)
+        }
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             try { activity.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
@@ -255,7 +263,7 @@ private fun ClipMindScreen(activity: ComponentActivity) {
                     Icon(Icons.Rounded.Image, tint = Pink, contentDescription = null)
                     Text("Identificação por link • importação e processamento local", color = Color(0xFFAFBAC5), fontSize = 12.sp)
                 }
-                Text("ClipMind 0.5 • preparação do mecanismo de transcrição local", color = Color(0xFF738292), fontSize = 10.sp)
+                Text("ClipMind 0.6 • transcrição local em desenvolvimento", color = Color(0xFF738292), fontSize = 10.sp)
             }
         }
     }
