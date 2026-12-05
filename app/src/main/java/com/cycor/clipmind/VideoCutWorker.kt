@@ -11,27 +11,16 @@ import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
-import android.os.Handler
-import android.os.Looper
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
-import androidx.media3.transformer.Composition
-import androidx.media3.transformer.EditedMediaItem
-import androidx.media3.transformer.ExportException
-import androidx.media3.transformer.ExportResult
-import androidx.media3.transformer.Transformer
 import java.io.File
 import java.nio.ByteBuffer
-import kotlin.coroutines.resume
 
 /**
- * Normalizes imported videos to MP4/H.264/AAC with Media3 Transformer, then
- * extracts the requested segment. This accepts common containers/codecs
- * supported by Android/Media3 instead of requiring the source to be muxer-ready.
+ * Clips a normalized MP4/H.264/AAC source. The source is normalized once upstream
+ * and shared by all requested cut workers to avoid repeating expensive conversion.
  */
 class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
@@ -45,6 +34,7 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
         var outputUri: Uri? = null
         var outputFile: File? = null
         var normalizedFile: File? = null
+        var deleteNormalizedFile = false
         var pendingPublished = false
         var coverUri: Uri? = null
         var coverPath: String? = null
@@ -52,7 +42,14 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
 
         return try {
             setProgress(androidx.work.workDataOf("stage" to "Preparando vídeo para edição", "percent" to 1))
-            normalizedFile = normalizeToMp4(Uri.parse(uriText))
+            val sourceUri = Uri.parse(uriText)
+            val sharedNormalizedPath = sourceUri.path?.startsWith(applicationContext.cacheDir.absolutePath) == true
+            normalizedFile = if (sourceUri.scheme == "file" && sharedNormalizedPath) {
+                File(sourceUri.path!!)
+            } else {
+                deleteNormalizedFile = true
+                VideoNormalizer.normalize(applicationContext, sourceUri)
+            }
             if (isStopped) throw InterruptedException("Processamento cancelado.")
             val normalizedUri = Uri.fromFile(normalizedFile!!)
             extractor.setDataSource(normalizedFile!!.absolutePath)
@@ -195,48 +192,9 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
             try { muxer?.release() } catch (_: Throwable) {}
             try { outputDescriptor?.close() } catch (_: Throwable) {}
             extractor.release()
-            normalizedFile?.delete()
+            if (deleteNormalizedFile) normalizedFile?.delete()
         }
     }
-
-    private suspend fun normalizeToMp4(source: Uri): File =
-        kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
-            val output = File(applicationContext.cacheDir, "clipmind_normalized_${System.currentTimeMillis()}.mp4")
-            val mainHandler = Handler(Looper.getMainLooper())
-            var transformer: Transformer? = null
-            continuation.invokeOnCancellation {
-                mainHandler.post { try { transformer?.cancel() } catch (_: Throwable) {} }
-                output.delete()
-            }
-            mainHandler.post {
-                if (!continuation.isActive) return@post
-                val listener = object : Transformer.Listener {
-                    override fun onCompleted(composition: Composition, result: ExportResult) {
-                        if (continuation.isActive) continuation.resume(output)
-                    }
-                    override fun onError(composition: Composition, result: ExportResult, exception: ExportException) {
-                        if (continuation.isActive) {
-                            val message = exception.cause?.message ?: exception.message ?: "formato ou codec não suportado"
-                            continuation.resumeWith(Result.failure(IllegalArgumentException(
-                                "Não consegui converter este vídeo para o formato de edição (MP4/H.264/AAC). O arquivo pode usar um codec não compatível com o Android. Detalhe: $message",
-                                exception
-                            )))
-                        }
-                    }
-                }
-                try {
-                    transformer = Transformer.Builder(applicationContext)
-                        .setVideoMimeType(MimeTypes.VIDEO_H264)
-                        .setAudioMimeType(MimeTypes.AUDIO_AAC)
-                        .addListener(listener)
-                        .build()
-                    val item = EditedMediaItem.Builder(MediaItem.fromUri(source)).build()
-                    transformer!!.start(item, output.absolutePath)
-                } catch (error: Throwable) {
-                    if (continuation.isActive) continuation.resumeWith(Result.failure(error))
-                }
-            }
-        }
 
     private fun createCover(source: Uri, fileName: String, frameTimeMs: Long): Pair<Uri?, String?> {
         val retriever = MediaMetadataRetriever()
