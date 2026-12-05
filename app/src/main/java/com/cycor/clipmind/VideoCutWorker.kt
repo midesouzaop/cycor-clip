@@ -154,7 +154,36 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
             }
 
             if (isStopped) throw InterruptedException("Processamento cancelado.")
-            if (samples == 0) throw IllegalStateException("Não foi possível extrair quadros do vídeo convertido. Tente outro arquivo; o formato pode usar proteção ou um codec não suportado pelo Android.")
+            // Some Android extractors report an empty sample queue after seeking directly
+            // to a timestamp in otherwise valid MP4 files. Retry by scanning from the
+            // beginning and retaining only samples inside the requested interval.
+            if (samples == 0) {
+                extractor.seekTo(0L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                firstVideoPtsUs = null
+                while (!isStopped) {
+                    buffer.clear()
+                    val inputTrack = extractor.sampleTrackIndex
+                    if (inputTrack < 0) break
+                    val sampleTime = extractor.sampleTime
+                    if (sampleTime < 0 || sampleTime >= endUs) break
+                    val size = extractor.readSampleData(buffer, 0)
+                    if (size < 0) break
+                    if (sampleTime >= requestedStartUs) {
+                        val outTrack = trackMap[inputTrack]
+                        if (outTrack != null) {
+                            val trackMime = extractor.getTrackFormat(inputTrack).getString(MediaFormat.KEY_MIME).orEmpty()
+                            if (trackMime.startsWith("video/") && firstVideoPtsUs == null) firstVideoPtsUs = sampleTime
+                            val adjustedPts = (sampleTime - (firstVideoPtsUs ?: requestedStartUs)).coerceAtLeast(0L)
+                            info.set(0, size, adjustedPts, extractor.sampleFlags)
+                            muxer!!.writeSampleData(outTrack, buffer, info)
+                            samples++
+                        }
+                    }
+                    extractor.advance()
+                }
+            }
+            if (isStopped) throw InterruptedException("Processamento cancelado.")
+            if (samples == 0) throw IllegalStateException("O Android não conseguiu ler amostras deste vídeo, mesmo após uma segunda tentativa de leitura. O arquivo pode estar protegido ou usar um codec incompatível.")
             muxer!!.stop()
             muxer!!.release()
             muxer = null
