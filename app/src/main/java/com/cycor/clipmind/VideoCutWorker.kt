@@ -147,6 +147,7 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
             val result = androidx.work.Data.Builder()
                 .putString(KEY_OUTPUT, outputUri?.toString() ?: outputFile?.absolutePath)
                 .putString(KEY_FILE_NAME, fileName)
+                .putInt(KEY_OPTION_NUMBER, optionNumber)
                 .putString(KEY_COVER, coverUri?.toString() ?: coverPath)
                 .putStringArray("cover_paths", coverRefs.toTypedArray())
                 .build()
