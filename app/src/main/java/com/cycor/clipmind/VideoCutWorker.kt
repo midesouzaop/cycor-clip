@@ -11,18 +11,27 @@ import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Transformer
 import java.io.File
-import java.io.FileOutputStream
 import java.nio.ByteBuffer
+import kotlin.coroutines.resume
 
 /**
- * First local export pipeline.
- * Copies the opening segment without re-encoding and publishes it to the user's Movies folder.
- * This is a deterministic trim, not AI-selected highlights yet.
+ * Normalizes imported videos to MP4/H.264/AAC with Media3 Transformer, then
+ * extracts the requested segment. This accepts common containers/codecs
+ * supported by Android/Media3 instead of requiring the source to be muxer-ready.
  */
 class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
@@ -35,24 +44,28 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
         var muxer: MediaMuxer? = null
         var outputUri: Uri? = null
         var outputFile: File? = null
+        var normalizedFile: File? = null
         var pendingPublished = false
         var coverUri: Uri? = null
         var coverPath: String? = null
+        var outputDescriptor: android.os.ParcelFileDescriptor? = null
 
         return try {
-            setProgress(androidx.work.workDataOf("stage" to "Preparando exportação do corte", "percent" to 0))
-            extractor.setDataSource(applicationContext, Uri.parse(uriText), null)
+            setProgress(androidx.work.workDataOf("stage" to "Preparando vídeo para edição", "percent" to 1))
+            normalizedFile = normalizeToMp4(Uri.parse(uriText))
+            if (isStopped) throw InterruptedException("Processamento cancelado.")
+            val normalizedUri = Uri.fromFile(normalizedFile!!)
+            extractor.setDataSource(normalizedFile!!.absolutePath)
+
             val selectedTracks = mutableListOf<Int>()
             var videoTrack = -1
             var videoDurationUs = 0L
-            var hasVideo = false
             for (i in 0 until extractor.trackCount) {
                 val format = extractor.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
                 if (mime.startsWith("video/") || mime.startsWith("audio/")) {
                     selectedTracks += i
                     if (mime.startsWith("video/")) {
-                        hasVideo = true
                         if (videoTrack < 0) videoTrack = i
                         if (format.containsKey(MediaFormat.KEY_DURATION)) {
                             videoDurationUs = maxOf(videoDurationUs, format.getLong(MediaFormat.KEY_DURATION))
@@ -60,22 +73,21 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
                     }
                 }
             }
-            if (!hasVideo || videoTrack < 0 || selectedTracks.isEmpty()) {
-                throw IllegalArgumentException("O arquivo não contém uma faixa de vídeo compatível.")
+            if (videoTrack < 0 || selectedTracks.isEmpty()) {
+                throw IllegalArgumentException("O vídeo foi convertido, mas não contém uma faixa de vídeo legível.")
             }
             if (videoDurationUs <= 0L) {
                 val retriever = MediaMetadataRetriever()
                 try {
-                    retriever.setDataSource(applicationContext, Uri.parse(uriText))
+                    retriever.setDataSource(normalizedFile!!.absolutePath)
                     videoDurationUs = (retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) * 1000L
                 } finally { retriever.release() }
             }
             if (videoDurationUs <= 0L) throw IllegalStateException("Não foi possível identificar a duração do vídeo.")
-            // O áudio pode ser mais longo que o vídeo; limite o trecho aos quadros existentes.
             val safeDurationMs = minOf(durationMs, (videoDurationUs / 1000L).coerceAtLeast(1L))
             val safeStartMs = startMs.coerceAtMost((videoDurationUs / 1000L - safeDurationMs).coerceAtLeast(0L))
 
-            val outputDescriptor = if (Build.VERSION.SDK_INT >= 29) {
+            outputDescriptor = if (Build.VERSION.SDK_INT >= 29) {
                 val values = ContentValues().apply {
                     put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
                     put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
@@ -94,16 +106,14 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
             }
 
             muxer = if (outputDescriptor != null) {
-                MediaMuxer(outputDescriptor.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                MediaMuxer(outputDescriptor!!.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             } else {
                 MediaMuxer(outputFile!!.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             }
 
             val trackMap = mutableMapOf<Int, Int>()
-            selectedTracks.forEach { index -> trackMap[index] = muxer.addTrack(extractor.getTrackFormat(index)) }
-            muxer.start()
-
-            // MediaExtractor não entrega amostras até que as faixas sejam explicitamente selecionadas.
+            selectedTracks.forEach { index -> trackMap[index] = muxer!!.addTrack(extractor.getTrackFormat(index)) }
+            muxer!!.start()
             selectedTracks.forEach { extractor.selectTrack(it) }
 
             val maxBuffer = selectedTracks.maxOf { index ->
@@ -120,8 +130,7 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
             var firstVideoPtsUs: Long? = null
 
             extractor.seekTo(requestedStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-            setProgress(androidx.work.workDataOf("stage" to "Exportando arquivo de vídeo", "percent" to 5))
-            var lastProgress = 5
+            setProgress(androidx.work.workDataOf("stage" to "Gerando corte compatível", "percent" to 5))
             while (!isStopped) {
                 buffer.clear()
                 val inputTrack = extractor.sampleTrackIndex
@@ -136,18 +145,19 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
                     if (trackMime.startsWith("video/") && firstVideoPtsUs == null) firstVideoPtsUs = sampleTime
                     val adjustedPts = (sampleTime - (firstVideoPtsUs ?: requestedStartUs)).coerceAtLeast(0L)
                     info.set(0, size, adjustedPts, extractor.sampleFlags)
-                    muxer.writeSampleData(outTrack, buffer, info)
+                    muxer!!.writeSampleData(outTrack, buffer, info)
                     samples++
                 }
                 extractor.advance()
             }
 
             if (isStopped) throw InterruptedException("Processamento cancelado.")
-            if (samples == 0) throw IllegalStateException("O leitor não encontrou amostras no trecho solicitado. Tente outro arquivo MP4 ou converta o vídeo para H.264/AAC.")
-            muxer.stop()
-            muxer.release()
+            if (samples == 0) throw IllegalStateException("Não foi possível extrair quadros do vídeo convertido. Tente outro arquivo; o formato pode usar proteção ou um codec não suportado pelo Android.")
+            muxer!!.stop()
+            muxer!!.release()
             muxer = null
             outputDescriptor?.close()
+            outputDescriptor = null
 
             if (Build.VERSION.SDK_INT >= 29 && outputUri != null) {
                 val publish = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
@@ -155,13 +165,11 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
                 pendingPublished = true
             }
 
-            setProgress(androidx.work.workDataOf("stage" to "Gerando capa e finalizando", "percent" to 98))
-            val sourceUri = Uri.parse(uriText)
+            setProgress(androidx.work.workDataOf("stage" to "Gerando capas e finalizando", "percent" to 98))
             val coverTimes = listOf(safeStartMs + 1000L, safeStartMs + safeDurationMs / 2L, safeStartMs + (safeDurationMs * 0.85f).toLong())
             val coverRefs = mutableListOf<String>()
             coverTimes.forEachIndexed { index, time ->
-                val cover = try { createCover(sourceUri, fileName.removeSuffix(".mp4") + "_capa" + (index + 1) + ".jpg", time) } catch (_: Throwable) { Pair(null, null) }
-                
+                val cover = try { createCover(normalizedUri, fileName.removeSuffix(".mp4") + "_capa" + (index + 1) + ".jpg", time) } catch (_: Throwable) { Pair(null, null) }
                 coverRefs += (cover.first?.toString() ?: cover.second.orEmpty())
                 if (index == 0) { coverUri = cover.first; coverPath = cover.second }
             }
@@ -185,15 +193,56 @@ class VideoCutWorker(appContext: Context, params: WorkerParameters) : CoroutineW
             else Result.failure(androidx.work.Data.Builder().putString("error", t.message ?: "Falha ao processar vídeo").build())
         } finally {
             try { muxer?.release() } catch (_: Throwable) {}
+            try { outputDescriptor?.close() } catch (_: Throwable) {}
             extractor.release()
+            normalizedFile?.delete()
         }
     }
 
+    private suspend fun normalizeToMp4(source: Uri): File =
+        kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
+            val output = File(applicationContext.cacheDir, "clipmind_normalized_${System.currentTimeMillis()}.mp4")
+            val mainHandler = Handler(Looper.getMainLooper())
+            var transformer: Transformer? = null
+            continuation.invokeOnCancellation {
+                mainHandler.post { try { transformer?.cancel() } catch (_: Throwable) {} }
+                output.delete()
+            }
+            mainHandler.post {
+                if (!continuation.isActive) return@post
+                val listener = object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, result: ExportResult) {
+                        if (continuation.isActive) continuation.resume(output)
+                    }
+                    override fun onError(composition: Composition, result: ExportResult, exception: ExportException) {
+                        if (continuation.isActive) {
+                            val message = exception.cause?.message ?: exception.message ?: "formato ou codec não suportado"
+                            continuation.resumeWith(Result.failure(IllegalArgumentException(
+                                "Não consegui converter este vídeo para o formato de edição (MP4/H.264/AAC). O arquivo pode usar um codec não compatível com o Android. Detalhe: $message",
+                                exception
+                            )))
+                        }
+                    }
+                }
+                try {
+                    transformer = Transformer.Builder(applicationContext)
+                        .setVideoMimeType(MimeTypes.VIDEO_H264)
+                        .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                        .addListener(listener)
+                        .build()
+                    val item = EditedMediaItem.Builder(MediaItem.fromUri(source)).build()
+                    transformer!!.start(item, output.absolutePath)
+                } catch (error: Throwable) {
+                    if (continuation.isActive) continuation.resumeWith(Result.failure(error))
+                }
+            }
+        }
 
     private fun createCover(source: Uri, fileName: String, frameTimeMs: Long): Pair<Uri?, String?> {
         val retriever = MediaMetadataRetriever()
         return try {
-            retriever.setDataSource(applicationContext, source)
+            if (source.scheme == "file") retriever.setDataSource(source.path!!)
+            else retriever.setDataSource(applicationContext, source)
             val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             val frameTimeUs = frameTimeMs.coerceIn(0L, duration.coerceAtLeast(1L) - 1L) * 1000L
             val bitmap = retriever.getFrameAtTime(frameTimeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
